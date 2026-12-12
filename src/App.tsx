@@ -18,6 +18,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthScreen } from './components/AuthScreen';
 import { UserDashboard } from './components/UserDashboard';
 import { AdminPanel } from './components/AdminPanel';
+import { SplashScreen } from './components/SplashScreen';
 
 type ViewMode = 'dashboard' | 'admin';
 
@@ -34,6 +35,9 @@ function toAppUserFromFirebase(fbUser: FirebaseUser): AppUser {
 }
 
 export default function App() {
+  const [showSplash, setShowSplash] = useState<boolean>(
+    () => !window.AbitAndroidBridge?.isAndroidApp?.()
+  );
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<AppUser | null>(null);
   const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
@@ -145,18 +149,22 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="h-[100dvh] bg-[#03050c] text-slate-200 flex items-center justify-center p-6">
-        <div className="flex flex-col items-center gap-3">
-          <div className="w-8 h-8 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin" />
-          <p className="text-xs font-mono text-slate-400">Initializing ABIT FFYT GUILD BOTS...</p>
+      <>
+        {showSplash && <SplashScreen onDone={() => setShowSplash(false)} />}
+        <div className="h-[100dvh] bg-[#03050c] text-slate-200 flex items-center justify-center p-6">
+          <div className="flex flex-col items-center gap-3">
+            <div className="w-8 h-8 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin" />
+            <p className="text-xs font-mono text-slate-400">Initializing ABIT BOSS...</p>
+          </div>
         </div>
-      </div>
+      </>
     );
   }
 
   if (viewMode === 'admin') {
     return (
       <ErrorBoundary>
+        {showSplash && <SplashScreen onDone={() => setShowSplash(false)} />}
         <AdminPanel onBackToUser={() => navigateView('dashboard')} />
       </ErrorBoundary>
     );
@@ -165,6 +173,7 @@ export default function App() {
   if (!user) {
     return (
       <ErrorBoundary>
+        {showSplash && <SplashScreen onDone={() => setShowSplash(false)} />}
         <AuthScreen
           onOpenAdmin={() => navigateView('admin')}
           initialError={authRedirectError}
@@ -183,6 +192,7 @@ export default function App() {
 
   return (
     <ErrorBoundary>
+      {showSplash && <SplashScreen onDone={() => setShowSplash(false)} />}
       <UserDashboard
         user={user}
         onOpenAdmin={() => navigateView('admin')}

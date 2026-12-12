@@ -6,22 +6,34 @@ import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Outline;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Message;
 import android.os.PowerManager;
 import android.provider.Settings;
-import android.view.ViewGroup;
+import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.view.Window;
+import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
@@ -39,6 +51,18 @@ public class MainActivity extends AppCompatActivity {
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
     private WebView mainWebView;
+    private LinearLayout splashOverlay;
+    private FrameLayout splashLogoCard;
+    private ImageView splashLogoImage;
+    private TextView splashTitleText;
+    private TextView splashSubtitleText;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private boolean minSplashElapsed = false;
+    private boolean pageFinishedLoaded = false;
+    private boolean splashDismissed = false;
+    private int mainFrameRetryCount = 0;
+
     private Dialog oauthPopupDialog;
     private ValueCallback<Uri[]> filePathCallback;
 
@@ -68,13 +92,16 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
 
-        mainWebView = new WebView(this);
-        mainWebView.setLayoutParams(new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-        ));
-        setContentView(mainWebView);
+        mainWebView = findViewById(R.id.mainWebView);
+        splashOverlay = findViewById(R.id.splashOverlay);
+        splashLogoCard = findViewById(R.id.splashLogoCard);
+        splashLogoImage = findViewById(R.id.splashLogoImage);
+        splashTitleText = findViewById(R.id.splashTitleText);
+        splashSubtitleText = findViewById(R.id.splashSubtitleText);
+
+        startNative3DSplashAnimation();
 
         configureWebView(mainWebView, false);
         mainWebView.addJavascriptInterface(new AbitAndroidBridge(), "AbitAndroidBridge");
@@ -104,6 +131,102 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private void startNative3DSplashAnimation() {
+        float density = getResources().getDisplayMetrics().density;
+
+        if (splashLogoImage != null) {
+            final int radiusPx = Math.round(24f * density);
+            splashLogoImage.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+                }
+            });
+            splashLogoImage.setClipToOutline(true);
+        }
+
+        if (splashLogoCard != null) {
+            splashLogoCard.setCameraDistance(9000f * density);
+            splashLogoCard.setRotationY(-48f);
+            splashLogoCard.setRotationX(16f);
+            splashLogoCard.setScaleX(0.72f);
+            splashLogoCard.setScaleY(0.72f);
+            splashLogoCard.setAlpha(0f);
+
+            splashLogoCard.animate()
+                    .rotationY(360f)
+                    .rotationX(0f)
+                    .scaleX(1.04f)
+                    .scaleY(1.04f)
+                    .alpha(1f)
+                    .setDuration(1250L)
+                    .setInterpolator(new OvershootInterpolator(1.05f))
+                    .withEndAction(() -> {
+                        if (splashLogoCard != null) {
+                            splashLogoCard.animate()
+                                    .scaleX(1f)
+                                    .scaleY(1f)
+                                    .setDuration(280L)
+                                    .start();
+                        }
+                    })
+                    .start();
+        }
+
+        if (splashTitleText != null) {
+            splashTitleText.setAlpha(0f);
+            splashTitleText.setTranslationY(24f * density);
+            splashTitleText.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setStartDelay(220L)
+                    .setDuration(700L)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+        }
+
+        if (splashSubtitleText != null) {
+            splashSubtitleText.setAlpha(0f);
+            splashSubtitleText.setTranslationY(18f * density);
+            splashSubtitleText.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setStartDelay(380L)
+                    .setDuration(650L)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+        }
+
+        mainHandler.postDelayed(() -> {
+            minSplashElapsed = true;
+            maybeDismissSplash();
+        }, 2000L);
+
+        mainHandler.postDelayed(this::dismissSplashNow, 4200L);
+    }
+
+    private void maybeDismissSplash() {
+        if (minSplashElapsed && pageFinishedLoaded) {
+            dismissSplashNow();
+        }
+    }
+
+    private void dismissSplashNow() {
+        if (splashDismissed || splashOverlay == null) {
+            return;
+        }
+        splashDismissed = true;
+        splashOverlay.animate()
+                .alpha(0f)
+                .setDuration(320L)
+                .withEndAction(() -> {
+                    if (splashOverlay != null) {
+                        splashOverlay.setVisibility(View.GONE);
+                    }
+                })
+                .start();
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private void configureWebView(WebView wv, boolean isPopup) {
         WebSettings settings = wv.getSettings();
@@ -111,10 +234,12 @@ public class MainActivity extends AppCompatActivity {
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(true);
+        settings.setAllowContentAccess(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setSupportMultipleWindows(true);
         settings.setUserAgentString(MOBILE_CHROME_UA);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
@@ -136,6 +261,30 @@ public class MainActivity extends AppCompatActivity {
                 }
                 return false;
             }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                CookieManager.getInstance().flush();
+                if (!isPopup) {
+                    mainFrameRetryCount = 0;
+                    pageFinishedLoaded = true;
+                    maybeDismissSplash();
+                }
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                super.onReceivedError(view, request, error);
+                if (!isPopup && request != null && request.isForMainFrame() && mainFrameRetryCount < 2) {
+                    mainFrameRetryCount++;
+                    mainHandler.postDelayed(() -> {
+                        if (mainWebView != null) {
+                            mainWebView.loadUrl(BuildConfig.APP_URL);
+                        }
+                    }, 1500L);
+                }
+            }
         });
 
         if (!isPopup) {
@@ -156,8 +305,18 @@ public class MainActivity extends AppCompatActivity {
                     }
                     filePathCallback = filePathCallbackParam;
                     try {
-                        Intent intent = fileChooserParams.createIntent();
-                        fileChooserLauncher.launch(intent);
+                        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("*/*");
+                        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                                "application/zip",
+                                "application/x-zip-compressed",
+                                "application/octet-stream",
+                                "*/*"
+                        });
+                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        Intent chooser = Intent.createChooser(intent, "Select Bot ZIP Package");
+                        fileChooserLauncher.launch(chooser);
                         return true;
                     } catch (Exception e) {
                         filePathCallback = null;
@@ -168,6 +327,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    @SuppressLint("SetJavaScriptEnabled")
     private void openGoogleOAuthPopup(Message resultMsg) {
         if (oauthPopupDialog != null && oauthPopupDialog.isShowing()) {
             oauthPopupDialog.dismiss();
@@ -179,16 +339,31 @@ public class MainActivity extends AppCompatActivity {
         configureWebView(popupWebView, true);
         popupWebView.setWebChromeClient(new WebChromeClient() {
             @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message childMsg) {
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) childMsg.obj;
+                transport.setWebView(popupWebView);
+                childMsg.sendToTarget();
+                return true;
+            }
+
+            @Override
             public void onCloseWindow(WebView window) {
-                if (oauthPopupDialog != null) {
+                CookieManager.getInstance().flush();
+                if (oauthPopupDialog != null && oauthPopupDialog.isShowing()) {
                     oauthPopupDialog.dismiss();
-                    oauthPopupDialog = null;
                 }
+                oauthPopupDialog = null;
                 window.destroy();
             }
         });
 
         dialog.setContentView(popupWebView);
+        Window win = dialog.getWindow();
+        if (win != null) {
+            win.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+            win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
         dialog.setOnDismissListener(d -> {
             CookieManager.getInstance().flush();
             oauthPopupDialog = null;
@@ -220,7 +395,7 @@ public class MainActivity extends AppCompatActivity {
             if (!hasOverlayPermission()) {
                 Toast.makeText(
                         this,
-                        "Allow 'Display over other apps' for the ABIT BOTS floating wheel",
+                        "Allow 'Display over other apps' for the ABIT BOSS floating wheel",
                         Toast.LENGTH_LONG
                 ).show();
                 openOverlayPermissionScreen();
@@ -288,7 +463,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onPause() {
+        CookieManager.getInstance().flush();
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
         CookieManager.getInstance().flush();
         if (oauthPopupDialog != null && oauthPopupDialog.isShowing()) {
             oauthPopupDialog.dismiss();

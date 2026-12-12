@@ -23,6 +23,7 @@ import {
   Play,
   ExternalLink,
   Settings,
+  Trash2,
 } from 'lucide-react';
 import {
   auth,
@@ -119,6 +120,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
   const [dragOver, setDragOver] = useState(false);
   const [testingVersionId, setTestingVersionId] = useState<string | null>(null);
   const [entryOverrideByVersion, setEntryOverrideByVersion] = useState<Record<string, string>>({});
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
 
   // Live process log viewer
   const [inspectedUid, setInspectedUid] = useState<string | null>(null);
@@ -209,7 +211,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
     if (!tok) return;
     try {
       const res = await fetch('/api/admin/overview', {
-        headers: { Authorization: `Bearer ${tok}` },
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${tok}`,
+        },
       });
       if (res.status === 401) {
         setAdminToken(null);
@@ -419,8 +425,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
     try {
       const res = await fetch('/api/admin/change-password', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify({ currentPassword: curPass, newPassword: newPass }),
@@ -444,8 +452,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
     try {
       const res = await fetch('/api/admin/credentials', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify({ username: credUsername.trim(), password: credPassword }),
@@ -525,7 +535,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
     try {
       const res = await fetch(`/api/admin/keys/${encodeURIComponent(keyId)}/revoke`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${adminToken}` },
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${adminToken}`,
+        },
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Revoke failed');
@@ -536,17 +550,67 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
     }
   };
 
+  const handleDeleteKey = async (keyId: string, keyCode: string) => {
+    if (!adminToken) return;
+    setPanelError(null);
+    setPanelSuccess(null);
+    try {
+      const res = await fetch(`/api/admin/keys/${encodeURIComponent(keyId)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${adminToken}`,
+        },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Delete key failed');
+      setPanelSuccess(`Deleted key ${keyCode}.`);
+      await loadOverview();
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Delete key failed');
+    }
+  };
+
   const handleToggleBan = async (uid: string, currentBanned: number) => {
     if (!adminToken) return;
-    await fetch(`/api/admin/users/${encodeURIComponent(uid)}/ban`, {
+    setPanelError(null);
+    const res = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/ban`, {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
         Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({ banned: currentBanned === 0 }),
     });
+    if (res.ok) {
+      setPanelSuccess(currentBanned === 0 ? 'User banned.' : 'User unbanned.');
+    }
     await loadOverview();
+  };
+
+  const handleDeleteUser = async (uid: string, email: string) => {
+    if (!adminToken) return;
+    setPanelError(null);
+    setPanelSuccess(null);
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(uid)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${adminToken}`,
+        },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to delete user');
+      setPanelSuccess(`Removed user ${email}.`);
+      await loadOverview();
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Failed to delete user');
+    }
   };
 
   const handleIssueResetCode = async (uid: string, email: string) => {
@@ -554,7 +618,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
     setPanelError(null);
     const res = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/reset-code`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${adminToken}` },
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        Authorization: `Bearer ${adminToken}`,
+      },
     });
     const data = await res.json();
     if (!res.ok) {
@@ -569,7 +637,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
     setPanelError(null);
     const res = await fetch(`/api/admin/processes/${encodeURIComponent(uid)}/${action}`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${adminToken}` },
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        Authorization: `Bearer ${adminToken}`,
+      },
     });
     const data = await res.json();
     if (!res.ok) {
@@ -580,8 +652,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
     await loadOverview();
   };
 
-  // Direct 1-step ZIP upload + automatic safety/compatibility inspection (zero manual version input)
-  const handleDirectZipUpload = async (file: File | null) => {
+  // Direct 1-step ZIP upload + auto-activation (extracts & runs via isolated terminal without reading code)
+  const handleDirectZipUpload = async (file: File | null, modeOverride?: 'UPLOAD' | 'REPLACE') => {
     if (!file || !adminToken || uploading) return;
     if (!file.name.toLowerCase().endsWith('.zip')) {
       setPanelError('Only .zip archives are accepted.');
@@ -596,13 +668,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
 
     try {
       const formData = new FormData();
-      formData.append('mode', activePackage ? 'REPLACE' : 'UPLOAD');
+      formData.append('mode', modeOverride || (activePackage ? 'REPLACE' : 'UPLOAD'));
       formData.append('file', file);
 
       const uploadedVersion = await new Promise<PackageVersionRecord>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/admin/packages/upload');
+        xhr.withCredentials = true;
         xhr.setRequestHeader('Authorization', `Bearer ${adminToken}`);
+        xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
 
         xhr.upload.onprogress = (ev) => {
           if (ev.lengthComputable) {
@@ -628,15 +702,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
       });
 
       setUploadProgress(100);
-      if (uploadedVersion.compatibility_status === 'COMPATIBLE') {
-        setPanelSuccess(
-          `${uploadedVersion.original_filename} (${uploadedVersion.version_label}) verified compatible. Tap Activate below.`
-        );
-      } else {
-        setPanelError(
-          `Uploaded ${uploadedVersion.original_filename}, compatibility: ${uploadedVersion.compatibility_status}. Inspect report below.`
-        );
-      }
+      setPanelSuccess(
+        `Uploaded & activated ${uploadedVersion.original_filename} (${uploadedVersion.version_label}) — Ready to run.`
+      );
       await loadOverview();
     } catch (err) {
       setPanelError(err instanceof Error ? err.message : 'ZIP upload failed.');
@@ -654,8 +722,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
     try {
       const res = await fetch(`/api/admin/packages/${encodeURIComponent(versionId)}/test`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify({
@@ -663,13 +733,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Compatibility check failed');
+      if (!res.ok) throw new Error(data.error || 'Package preparation failed');
       setPanelSuccess(
-        `Compatibility: ${data.version.compatibility_status} (${data.version.version_label}).`
+        `Prepared ${data.version.version_label} (Entry: ${data.version.entry_point || 'auto'}).`
       );
       await loadOverview();
     } catch (err) {
-      setPanelError(err instanceof Error ? err.message : 'Compatibility test failed.');
+      setPanelError(err instanceof Error ? err.message : 'Package preparation failed.');
     } finally {
       setTestingVersionId(null);
     }
@@ -682,8 +752,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
     try {
       const res = await fetch(`/api/admin/packages/${encodeURIComponent(versionId)}/activate`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify({ mode }),
@@ -691,11 +763,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Activation failed');
       setPanelSuccess(
-        `${mode === 'ROLLBACK' ? 'Rolled back to' : 'Activated'} ${data.version.version_label} (${data.version.original_filename}).`
+        `${mode === 'ROLLBACK' ? 'Switched to' : 'Activated'} ${data.version.version_label} (${data.version.original_filename}).`
       );
       await loadOverview();
     } catch (err) {
       setPanelError(err instanceof Error ? err.message : 'Activation failed.');
+    }
+  };
+
+  const handleDeletePackage = async (versionId: string, filename: string) => {
+    if (!adminToken) return;
+    setPanelError(null);
+    setPanelSuccess(null);
+    try {
+      const res = await fetch(`/api/admin/packages/${encodeURIComponent(versionId)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${adminToken}`,
+        },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Delete package failed');
+      setPanelSuccess(`Deleted ${filename}.`);
+      await loadOverview();
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Delete package failed.');
     }
   };
 
@@ -715,9 +809,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
         <div className="relative z-10 w-full h-full sm:max-w-[440px] sm:h-[min(95dvh,860px)] sm:p-[1.5px] sm:rounded-[26px] sm:rgb-border-animated sm:rgb-glow-purple">
           <div className="w-full h-full bg-[#060914] sm:rounded-[24.5px] flex flex-col justify-between overflow-y-auto cyber-scroll px-5 py-4 gap-4">
             <header className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80 shrink-0">
-              <div className="flex items-center gap-2">
-                <Shield className="w-5 h-5 text-purple-400" />
-                <span className="font-display text-sm font-bold text-white">ABIT ADMIN PORTAL</span>
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg p-[1px] rgb-border-animated shrink-0">
+                  <img
+                    src="/src/assets/images/abit_boss_logo_1797068239509.jpg"
+                    alt="ABIT BOSS Logo"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover rounded-[7px] bg-black"
+                  />
+                </div>
+                <span className="font-display text-sm font-bold text-white">ABIT BOSS ADMIN</span>
               </div>
               <button
                 type="button"
@@ -880,11 +981,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
           {/* Header */}
           <header className="shrink-0 px-4 pt-3 pb-2.5 border-b border-slate-800/80 bg-[#080C18] space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Shield className="w-4 h-4 text-purple-400 shrink-0" />
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg p-[1px] rgb-border-animated shrink-0">
+                  <img
+                    src="/src/assets/images/abit_boss_logo_1797068239509.jpg"
+                    alt="ABIT BOSS Logo"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover rounded-[7px] bg-black"
+                  />
+                </div>
                 <div className="min-w-0">
                   <h1 className="font-display text-sm font-bold text-white truncate">
-                    ABIT FFYT ADMIN
+                    ABIT BOSS ADMIN
                   </h1>
                   <p className="text-[10px] font-mono text-cyan-300 truncate">{adminUsername}</p>
                 </div>
@@ -1079,9 +1187,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
                         <span>Direct Bot ZIP Upload</span>
                       </h2>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Select or drop <span className="font-mono text-cyan-300">RCX_GG_BOT_V2.zip</span>. Uploads, inspects safety & dependencies automatically.
+                        Select any <span className="font-mono text-cyan-300">.zip</span> package. Extracts &amp; activates automatically for isolated terminal execution without inspecting your code.
                       </p>
                     </div>
+
+                    <input
+                      ref={replaceInputRef}
+                      type="file"
+                      accept=".zip,application/zip,application/x-zip-compressed,application/octet-stream,*/*"
+                      disabled={uploading}
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        e.target.value = '';
+                        void handleDirectZipUpload(f, 'REPLACE');
+                      }}
+                    />
 
                     <label
                       onDragOver={(e) => {
@@ -1103,7 +1224,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
                     >
                       <input
                         type="file"
-                        accept=".zip,application/zip"
+                        accept=".zip,application/zip,application/x-zip-compressed,application/octet-stream,*/*"
                         disabled={uploading}
                         className="hidden"
                         onChange={(e) => {
@@ -1116,17 +1237,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
                       {uploading ? (
                         <div className="space-y-1">
                           <p className="text-xs font-semibold text-white truncate">
-                            Uploading & checking {uploadingFilename}...
+                            Uploading &amp; activating {uploadingFilename}...
                           </p>
                           <p className="text-xs font-mono text-cyan-300">{uploadProgress}%</p>
                         </div>
                       ) : (
                         <div className="space-y-1">
                           <p className="text-xs font-semibold text-white">
-                            Tap to Choose Bot ZIP (or Drag & Drop)
+                            Tap to Choose Bot ZIP (or Drag &amp; Drop)
                           </p>
                           <p className="text-[11px] text-slate-500">
-                            Direct upload · Auto-versioned · No manual form needed
+                            Direct upload · Auto-activated · Runs cleanly in terminal
                           </p>
                         </div>
                       )}
@@ -1143,7 +1264,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
                   </div>
                 </section>
 
-                {/* Uploaded Versions & One-Tap Activate / Rollback */}
+                {/* Uploaded Versions & Management (Activate / Replace / Delete) */}
                 <section className="bg-[#0B1020] border border-slate-800 rounded-xl p-3.5 space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="font-display text-xs font-bold text-white uppercase tracking-wider">
@@ -1161,14 +1282,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
 
                   {versions.length === 0 ? (
                     <p className="text-xs text-slate-400 py-4 text-center">
-                      No ZIP uploaded yet. Pick <span className="font-mono text-cyan-300">RCX_GG_BOT_V2.zip</span> above.
+                      No ZIP uploaded yet. Pick a <span className="font-mono text-cyan-300">.zip</span> package above.
                     </p>
                   ) : (
                     <div className="space-y-2.5">
                       {versions.map((ver) => {
                         const files = (() => {
                           try {
-                            return (JSON.parse(ver.file_tree_json) as string[]).filter((f) => f.endsWith('.py'));
+                            return (JSON.parse(ver.file_tree_json) as string[]).filter(
+                              (f) => f.endsWith('.py') || f.endsWith('.sh')
+                            );
                           } catch {
                             return [];
                           }
@@ -1206,33 +1329,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
                                   )}
                                 </div>
                                 <p className="text-[10px] text-slate-400 mt-0.5">
-                                  {formatBytes(ver.file_size)} · {deps.length > 0 ? `${deps.length} deps` : 'Stdlib'} · {formatDate(ver.created_at)}
+                                  {formatBytes(ver.file_size)} · {deps.length > 0 ? `${deps.length} deps` : 'Ready'} · {formatDate(ver.created_at)}
                                 </p>
                               </div>
 
-                              <span
-                                className={`text-[10px] font-mono px-1.5 py-0.5 rounded border shrink-0 ${
-                                  ver.compatibility_status === 'COMPATIBLE'
-                                    ? 'text-cyan-300 border-cyan-500/40 bg-cyan-500/10'
-                                    : ver.compatibility_status === 'INCOMPATIBLE'
-                                    ? 'text-red-300 border-red-500/40 bg-red-500/10'
-                                    : 'text-amber-300 border-amber-500/40 bg-amber-500/10'
-                                }`}
-                              >
-                                {ver.compatibility_status}
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded border shrink-0 text-cyan-300 border-cyan-500/40 bg-cyan-500/10">
+                                {ver.compatibility_status === 'INCOMPATIBLE' ? 'READY' : ver.compatibility_status}
                               </span>
                             </div>
 
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-1.5 flex-wrap">
                               <select
                                 value={entryOverrideByVersion[ver.id] ?? ver.entry_point ?? ''}
                                 onChange={(e) =>
                                   setEntryOverrideByVersion((prev) => ({ ...prev, [ver.id]: e.target.value }))
                                 }
-                                className="flex-1 min-w-0 px-2 py-1.5 rounded bg-black border border-slate-700 text-[11px] font-mono text-cyan-200"
+                                className="flex-1 min-w-[120px] px-2 py-1.5 rounded bg-black border border-slate-700 text-[11px] font-mono text-cyan-200"
                               >
                                 {files.length === 0 ? (
-                                  <option value="">No Python files</option>
+                                  <option value="">Auto Entry</option>
                                 ) : (
                                   files.map((f) => (
                                     <option key={f} value={f}>
@@ -1244,34 +1359,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
 
                               <button
                                 type="button"
-                                disabled={ver.validation_status !== 'VALIDATED' || testingVersionId === ver.id}
+                                disabled={testingVersionId === ver.id}
                                 onClick={() => handleTestCompatibility(ver.id)}
-                                className="px-2.5 py-1.5 rounded-lg bg-purple-500/20 border border-purple-400/50 text-purple-200 text-[11px] font-medium disabled:opacity-40 flex items-center gap-1 shrink-0"
+                                className="px-2 py-1.5 rounded-lg bg-purple-500/20 border border-purple-400/50 text-purple-200 text-[11px] font-medium disabled:opacity-40 flex items-center gap-1 shrink-0"
                               >
                                 <Play className="w-3 h-3" />
-                                <span>{testingVersionId === ver.id ? '...' : 'Check'}</span>
+                                <span>{testingVersionId === ver.id ? '...' : 'Prepare'}</span>
                               </button>
 
                               {ver.is_active === 0 && (
                                 <button
                                   type="button"
-                                  disabled={
-                                    ver.validation_status !== 'VALIDATED' ||
-                                    ver.compatibility_status !== 'COMPATIBLE'
-                                  }
                                   onClick={() =>
                                     handleActivateVersion(ver.id, activePackage ? 'ROLLBACK' : 'ACTIVATE')
                                   }
-                                  className="px-2.5 py-1.5 rounded-lg bg-cyan-500/25 border border-cyan-400/60 text-cyan-100 text-[11px] font-semibold disabled:opacity-40 flex items-center gap-1 shrink-0"
+                                  className="px-2 py-1.5 rounded-lg bg-cyan-500/25 border border-cyan-400/60 text-cyan-100 text-[11px] font-semibold flex items-center gap-1 shrink-0"
                                 >
                                   <RotateCcw className="w-3 h-3" />
-                                  <span>{activePackage ? 'Activate' : 'Activate'}</span>
+                                  <span>Activate</span>
                                 </button>
                               )}
+
+                              <button
+                                type="button"
+                                disabled={uploading}
+                                onClick={() => replaceInputRef.current?.click()}
+                                className="px-2 py-1.5 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[11px] font-medium disabled:opacity-40 flex items-center gap-1 shrink-0"
+                              >
+                                <Upload className="w-3 h-3" />
+                                <span>Replace</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePackage(ver.id, ver.original_filename)}
+                                aria-label={`Delete ${ver.original_filename}`}
+                                className="px-2 py-1.5 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-[11px] font-medium hover:bg-red-500/25 flex items-center gap-1 shrink-0"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Delete</span>
+                              </button>
                             </div>
 
                             {ver.validation_report && (
-                              <pre className="p-2 rounded-lg bg-black border border-slate-800 text-[10px] font-mono text-slate-300 whitespace-pre-wrap max-h-28 overflow-y-auto cyber-scroll">
+                              <pre className="p-2 rounded-lg bg-black border border-slate-800 text-[10px] font-mono text-slate-300 whitespace-pre-wrap max-h-24 overflow-y-auto cyber-scroll">
                                 {ver.validation_report}
                               </pre>
                             )}
@@ -1428,7 +1559,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
                       Keys ({filteredKeys.length})
                     </h3>
                     <div className="flex items-center gap-1 overflow-x-auto">
-                      {(['ALL', 'UNUSED', 'ACTIVE', 'REVOKED'] as const).map((status) => (
+                      {(['ALL', 'UNUSED', 'ACTIVE', 'EXPIRED', 'REVOKED'] as const).map((status) => (
                         <button
                           key={status}
                           type="button"
@@ -1493,15 +1624,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
                             </p>
                           </div>
 
-                          {(k.status === 'ACTIVE' || k.status === 'UNUSED') && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            {(k.status === 'ACTIVE' || k.status === 'UNUSED') && (
+                              <button
+                                type="button"
+                                onClick={() => handleRevokeKey(k.id)}
+                                className="px-2 py-1 rounded bg-amber-500/15 border border-amber-500/40 text-[10px] text-amber-300 hover:bg-amber-500/25 shrink-0"
+                              >
+                                Revoke
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => handleRevokeKey(k.id)}
-                              className="px-2 py-1 rounded bg-red-500/15 border border-red-500/40 text-[10px] text-red-300 hover:bg-red-500/25 shrink-0"
+                              onClick={() => handleDeleteKey(k.id, k.key_code)}
+                              aria-label={`Delete key ${k.key_code}`}
+                              className="px-2 py-1 rounded bg-red-500/15 border border-red-500/40 text-[10px] text-red-300 hover:bg-red-500/25 flex items-center gap-1 shrink-0"
                             >
-                              Revoke
+                              <Trash2 className="w-3 h-3" />
+                              <span>Delete</span>
                             </button>
-                          )}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1652,11 +1794,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
                           className={`px-2 py-1 rounded border text-[10px] flex items-center gap-1 ${
                             u.is_banned
                               ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                              : 'bg-red-500/15 border-red-500/40 text-red-300'
+                              : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
                           }`}
                         >
                           <Ban className="w-3 h-3" />
                           <span>{u.is_banned ? 'Unban' : 'Ban'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteUser(u.uid, u.email)}
+                          aria-label={`Delete user ${u.email}`}
+                          className="px-2 py-1 rounded border border-red-500/40 bg-red-500/15 text-[10px] text-red-300 hover:bg-red-500/25 flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Delete</span>
                         </button>
                       </div>
                     </div>

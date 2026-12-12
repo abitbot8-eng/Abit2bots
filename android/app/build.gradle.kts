@@ -3,7 +3,7 @@ plugins {
 }
 
 val appUrl = (System.getenv("ABIT_APP_URL")?.takeIf { it.isNotBlank() }
-    ?: "https://ais-pre-idvvb2lgkdreokesrgbvbd-901102721053.asia-northeast1.run.app")
+    ?: "https://ais-pre-dpdjifq7bo2yxegecxnxp4-319115758666.asia-southeast1.run.app")
 
 android {
     namespace = "com.abitffyt.guildbots"
@@ -13,8 +13,8 @@ android {
         applicationId = "com.abitffyt.guildbots"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "2.0.0"
+        versionCode = 2
+        versionName = "2.1.0"
         buildConfigField("String", "APP_URL", "\"$appUrl\"")
     }
 

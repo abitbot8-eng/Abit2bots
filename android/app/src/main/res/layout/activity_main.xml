@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#03050C">
+
+    <WebView
+        android:id="@+id/mainWebView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <LinearLayout
+        android:id="@+id/splashOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#03050C"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="24dp">
+
+        <FrameLayout
+            android:id="@+id/splashLogoCard"
+            android:layout_width="164dp"
+            android:layout_height="164dp"
+            android:background="@drawable/bg_splash_glow"
+            android:elevation="14dp"
+            android:padding="3dp">
+
+            <ImageView
+                android:id="@+id/splashLogoImage"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@drawable/bg_splash_card"
+                android:contentDescription="@string/app_name"
+                android:padding="4dp"
+                android:scaleType="centerCrop"
+                android:src="@drawable/abit_boss_logo" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/splashTitleText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:letterSpacing="0.18"
+            android:text="@string/splash_title"
+            android:textColor="#FFFFFF"
+            android:textSize="30sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/splashSubtitleText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:letterSpacing="0.22"
+            android:text="@string/splash_subtitle"
+            android:textColor="#22D3EE"
+            android:textSize="11sp" />
+
+        <ProgressBar
+            android:id="@+id/splashProgress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="148dp"
+            android:layout_height="4dp"
+            android:layout_marginTop="22dp"
+            android:indeterminate="true"
+            android:indeterminateTint="#22D3EE" />
+    </LinearLayout>
+</FrameLayout>

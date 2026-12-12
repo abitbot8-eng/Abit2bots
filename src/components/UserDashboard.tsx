@@ -173,6 +173,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const [historyIdx, setHistoryIdx] = useState(-1);
   const [isWheelMinimized, setIsWheelMinimized] = useState(false);
   const [wheelCorner, setWheelCorner] = useState<'br' | 'bl' | 'tr' | 'tl'>('br');
+  const [pendingWarningAction, setPendingWarningAction] = useState<'STOP' | 'RESTART' | null>(null);
 
   const terminalEndRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -400,7 +401,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     }
   };
 
-  const handleStop = async () => {
+  const executeStop = async () => {
+    setPendingWarningAction(null);
     setActionBusy('STOP');
     setFeedback(null);
     try {
@@ -416,7 +418,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Stop failed');
       setSnapshot(data.state);
-      setFeedback({ type: 'success', text: 'Worker stopped.' });
+      setRemainingSeconds(0);
+      setFeedback({ type: 'success', text: 'Bot stopped. Access key expired.' });
     } catch (err) {
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Stop failed' });
     } finally {
@@ -424,7 +427,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     }
   };
 
-  const handleRestart = async () => {
+  const executeRestart = async () => {
+    setPendingWarningAction(null);
     setActionBusy('RESTART');
     setFeedback(null);
     try {
@@ -440,7 +444,9 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Restart failed');
       setSnapshot(data.state);
-      setFeedback({ type: 'success', text: 'Worker restarted.' });
+      setRemainingSeconds(0);
+      setFeedback({ type: 'success', text: 'Key expired. Enter a new access key to restart.' });
+      setIsKeyModalOpen(true);
     } catch (err) {
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Restart failed' });
     } finally {
@@ -579,15 +585,15 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-lg p-[1px] rgb-border-animated shrink-0">
                 <img
-                  src="/src/assets/images/guild_bot_emblem_1796999867021.jpg"
-                  alt="ABIT Emblem"
+                  src="/src/assets/images/abit_boss_logo_1797068239509.jpg"
+                  alt="ABIT BOSS Logo"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover rounded-[7px] bg-black"
                 />
               </div>
               <div className="min-w-0">
                 <h1 className="font-display text-sm font-bold tracking-wide text-white truncate">
-                  ABIT FFYT GUILD BOTS
+                  ABIT BOSS · GUILD BOTS
                 </h1>
                 <p className="text-[11px] text-slate-400 truncate">
                   {user.displayName} · {user.email}
@@ -683,7 +689,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             <div className="shrink-0 px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/40 flex items-center justify-between gap-2 text-[11px] text-amber-200">
               <div className="flex items-center gap-2 min-w-0">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span className="truncate">Upload RCX_GG_BOT_V2.zip in Admin</span>
+                <span className="truncate">Upload bot ZIP package in Admin</span>
               </div>
               <button
                 type="button"
@@ -875,7 +881,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               <button
                 type="button"
                 disabled={actionBusy !== null || (botStatus !== 'RUNNING' && botStatus !== 'STARTING')}
-                onClick={handleStop}
+                onClick={() => setPendingWarningAction('STOP')}
                 className="w-full h-12 rounded-[10.5px] bg-[#070C1A] hover:bg-[#1E0B14] active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 text-white font-display font-bold text-xs tracking-wider disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Square className="w-4 h-4 text-red-400" />
@@ -887,7 +893,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               <button
                 type="button"
                 disabled={actionBusy !== null || !activeKey || activeKey.status !== 'ACTIVE' || remainingSeconds <= 0}
-                onClick={handleRestart}
+                onClick={() => setPendingWarningAction('RESTART')}
                 className="w-full h-12 rounded-[10.5px] bg-[#070C1A] hover:bg-[#140D29] active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 text-white font-display font-bold text-xs tracking-wider disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <RotateCw
@@ -899,6 +905,71 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           </footer>
         </div>
       </div>
+
+      {/* Stop / Restart Key Expiration Risk Warning Modal */}
+      {pendingWarningAction && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="key-expire-warning-title"
+        >
+          <div className="w-full max-w-sm p-[1.5px] rounded-2xl bg-gradient-to-r from-red-500 via-amber-500 to-red-500 rgb-glow-red">
+            <div className="bg-[#090E1D] rounded-[15px] p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-red-500/15 border border-red-500/40 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5 text-red-400" />
+                </div>
+                <div>
+                  <h2
+                    id="key-expire-warning-title"
+                    className="font-display text-base font-bold text-white"
+                  >
+                    {pendingWarningAction === 'STOP' ? 'Stop Bot Warning' : 'Restart Bot Warning'}
+                  </h2>
+                  <p className="text-[11px] font-mono text-amber-300 mt-0.5">
+                    KEY EXPIRATION NOTICE
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/35 text-xs text-slate-200 leading-relaxed space-y-2">
+                <p>
+                  If you {pendingWarningAction === 'STOP' ? 'stop' : 'restart'} now, your current{' '}
+                  <span className="font-semibold text-red-300">access key will expire immediately</span>.
+                </p>
+                <p>
+                  To start the bot again, you will need to{' '}
+                  <span className="font-semibold text-white">buy a new access key</span>. Proceed at your own risk.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingWarningAction(null)}
+                  className="py-2.5 px-4 rounded-xl bg-slate-900 border border-slate-700 text-slate-200 font-semibold text-xs hover:bg-slate-800 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (pendingWarningAction === 'STOP') {
+                      void executeStop();
+                    } else {
+                      void executeRestart();
+                    }
+                  }}
+                  className="py-2.5 px-4 rounded-xl bg-gradient-to-r from-red-600 to-rose-500 text-white font-semibold text-xs hover:opacity-95 transition-opacity"
+                >
+                  Confirm
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <AccessKeyModal
         isOpen={isKeyModalOpen}

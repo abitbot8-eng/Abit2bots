@@ -28,6 +28,7 @@ import {
 } from './server/auth.ts';
 import {
   activatePackageVersion,
+  deletePackageVersion,
   getActivePackageVersion,
   processUploadedZip,
   testPackageCompatibility,
@@ -42,6 +43,7 @@ import {
   startExpirationScheduler,
   startUserBot,
   stopUserBot,
+  stopWorkersForPackage,
 } from './server/worker.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -345,7 +347,12 @@ app.post('/api/bot/start', requireFirebaseUser, controlLimiter, async (req: Auth
 app.post('/api/bot/stop', requireFirebaseUser, controlLimiter, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   try {
-    const state = await stopUserBot(user.uid, 'STOPPED', `Stop requested by ${user.email}`);
+    const state = await stopUserBot(
+      user.uid,
+      'EXPIRED',
+      `Stopped by ${user.email} — access key expired.`,
+      true
+    );
     res.json({ ok: true, state });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to stop bot worker';
@@ -356,8 +363,13 @@ app.post('/api/bot/stop', requireFirebaseUser, controlLimiter, async (req: Authe
 app.post('/api/bot/restart', requireFirebaseUser, controlLimiter, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   try {
-    const state = await restartUserBot(user.uid, user.email);
-    res.json({ ok: true, state });
+    const state = await stopUserBot(
+      user.uid,
+      'EXPIRED',
+      `Restart requested by ${user.email} — access key expired. Enter a new key to start.`,
+      true
+    );
+    res.json({ ok: true, state, requireNewKey: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to restart bot worker';
     res.status(400).json({ error: msg });
@@ -819,6 +831,28 @@ app.post('/api/admin/keys/:keyId/revoke', requireAdminAuth, async (req: Authenti
   res.json({ ok: true });
 });
 
+app.delete('/api/admin/keys/:keyId', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  const admin = req.adminSession!;
+  const keyId = String(req.params.keyId || '').trim();
+  const key = db.prepare('SELECT * FROM access_keys WHERE id = ?').get(keyId) as
+    | { id: string; key_code: string; assigned_uid: string | null; status: string }
+    | undefined;
+
+  if (!key) {
+    res.status(404).json({ error: 'Access key not found.' });
+    return;
+  }
+
+  if (key.assigned_uid && key.status === 'ACTIVE') {
+    await stopUserBot(key.assigned_uid, 'STOPPED', `Access key ${key.key_code} was deleted by administrator.`);
+  }
+
+  db.prepare('UPDATE bot_processes SET key_id = NULL WHERE key_id = ?').run(keyId);
+  db.prepare('DELETE FROM access_keys WHERE id = ?').run(keyId);
+  writeAuditLog('ADMIN', admin.username, 'KEY_DELETED', key.key_code, 'Deleted access key from Admin Portal');
+  res.json({ ok: true });
+});
+
 app.post('/api/admin/users/:uid/ban', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
   const admin = req.adminSession!;
   const uid = String(req.params.uid || '').trim();
@@ -838,6 +872,29 @@ app.post('/api/admin/users/:uid/ban', requireAdminAuth, async (req: Authenticate
     await stopUserBot(uid, 'STOPPED', 'Account suspended by administrator.');
   }
   writeAuditLog('ADMIN', admin.username, banned ? 'USER_BANNED' : 'USER_UNBANNED', user.email, `UID: ${uid}`);
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/users/:uid', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  const admin = req.adminSession!;
+  const uid = String(req.params.uid || '').trim();
+
+  const user = db.prepare('SELECT uid, email FROM users WHERE uid = ?').get(uid) as
+    | { uid: string; email: string }
+    | undefined;
+  if (!user) {
+    res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+
+  await stopUserBot(uid, 'STOPPED', 'Account removed by administrator.');
+  db.prepare('DELETE FROM execution_logs WHERE uid = ?').run(uid);
+  db.prepare('DELETE FROM user_sessions WHERE uid = ?').run(uid);
+  db.prepare('DELETE FROM bot_processes WHERE uid = ?').run(uid);
+  db.prepare('UPDATE access_keys SET assigned_uid = NULL, assigned_email = NULL WHERE assigned_uid = ?').run(uid);
+  db.prepare('DELETE FROM users WHERE uid = ?').run(uid);
+
+  writeAuditLog('ADMIN', admin.username, 'USER_DELETED', user.email, `Deleted operator ${uid}`);
   res.json({ ok: true });
 });
 
@@ -932,15 +989,22 @@ app.post(
       let version = await processUploadedZip(file.path, file.originalname, admin.username, mode, versionLabel);
       cleanupTempFile(file.path);
       if (version.validation_status === 'VALIDATED') {
+        if (version.requirements_file) {
+          try {
+            version = await testPackageCompatibility(version.id, admin.username);
+          } catch {
+            // best-effort dependency setup
+          }
+        }
         try {
-          version = await testPackageCompatibility(version.id, admin.username);
+          version = activatePackageVersion(version.id, admin.username, 'ACTIVATE');
         } catch {
-          // compatibility status/report already persisted if check fails
+          // keep uploaded version record even if activation step throws
         }
       }
       res.json({ ok: true, version });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'ZIP validation failed.';
+      const msg = err instanceof Error ? err.message : 'ZIP upload failed.';
       db.prepare(
         'INSERT INTO upload_history (id, version_id, filename, file_size, sha256, action, status, details, actor, created_at) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(
@@ -970,7 +1034,7 @@ app.post('/api/admin/packages/:versionId/test', requireAdminAuth, async (req: Au
     const version = await testPackageCompatibility(versionId, admin.username, entryPoint);
     res.json({ ok: true, version });
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Compatibility test failed.' });
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Package preparation failed.' });
   }
 });
 
@@ -985,6 +1049,19 @@ app.post('/api/admin/packages/:versionId/activate', requireAdminAuth, (req: Auth
     res.json({ ok: true, version });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Package activation failed.' });
+  }
+});
+
+app.delete('/api/admin/packages/:versionId', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  const admin = req.adminSession!;
+  const versionId = String(req.params.versionId || '').trim();
+
+  try {
+    await stopWorkersForPackage(versionId);
+    const result = deletePackageVersion(versionId, admin.username);
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete ZIP package.' });
   }
 });
 

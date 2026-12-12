@@ -246,6 +246,8 @@ if pid == 0:
         libc.prctl(1, signal.SIGKILL)
     except Exception:
         pass
+    if entry.endswith(".sh"):
+        os.execv("/bin/bash", ["/bin/bash", entry])
     os.execv(sys.executable, [sys.executable, "-u", entry])
 
 try:
@@ -467,14 +469,14 @@ export async function startUserBot(
   const activePkg = getActivePackageVersion();
   if (!activePkg) {
     throw new Error(
-      'No approved bot ZIP package is active yet. An administrator must upload, test, and activate the bot package first.'
+      'No bot ZIP package is active yet. An administrator must upload a ZIP package first.'
     );
   }
-  if (activePkg.validation_status !== 'VALIDATED' || activePkg.compatibility_status !== 'COMPATIBLE') {
-    throw new Error('Active bot package has not passed worker compatibility verification.');
+  if (activePkg.validation_status !== 'VALIDATED') {
+    throw new Error('Active bot package could not be extracted.');
   }
   if (!activePkg.entry_point) {
-    throw new Error('Active bot package has no configured Python entry point.');
+    throw new Error('Active bot package has no entry file configured.');
   }
 
   const redeemed = validateAndRedeemKeyForUser(uid, email, providedKeyCode);
@@ -618,13 +620,37 @@ export async function startUserBot(
   return getUserRuntimeSnapshot(uid);
 }
 
+export function expireActiveKeysForUser(uid: string, reason: string): void {
+  const now = Date.now();
+  const activeKeys = db
+    .prepare("SELECT id, key_code FROM access_keys WHERE assigned_uid = ? AND status = 'ACTIVE'")
+    .all(uid) as Array<{ id: string; key_code: string }>;
+
+  for (const key of activeKeys) {
+    db.prepare("UPDATE access_keys SET status = 'EXPIRED', expires_at = ? WHERE id = ?").run(now, key.id);
+    writeAuditLog('USER', uid, 'KEY_EXPIRED_BY_STOP', key.key_code, reason);
+  }
+}
+
+export async function stopWorkersForPackage(versionId: string): Promise<void> {
+  const targets = Array.from(activeWorkers.values()).filter((w) => w.versionId === versionId);
+  for (const worker of targets) {
+    await stopUserBot(worker.uid, 'STOPPED', 'Active bot package was removed by administrator.');
+  }
+}
+
 export async function stopUserBot(
   uid: string,
   targetStatus: 'STOPPED' | 'EXPIRED' = 'STOPPED',
-  reason = 'Stop requested by operator'
+  reason = 'Stop requested by operator',
+  expireKey = false
 ): Promise<UserRuntimeSnapshot> {
   const worker = activeWorkers.get(uid);
   const now = Date.now();
+
+  if (expireKey) {
+    expireActiveKeysForUser(uid, reason);
+  }
 
   if (!worker) {
     db.prepare(
@@ -674,12 +700,12 @@ export async function stopUserBot(
 }
 
 export async function restartUserBot(uid: string, email: string): Promise<UserRuntimeSnapshot> {
-  // Verify unexpired key BEFORE stopping so duration is preserved
+  // Verify unexpired key BEFORE stopping so admin restart preserves duration
   validateAndRedeemKeyForUser(uid, email);
 
-  appendExecutionLog(uid, 'SYSTEM', 'Restarting bot worker while preserving active key duration...');
+  appendExecutionLog(uid, 'SYSTEM', 'Restarting bot worker...');
   if (activeWorkers.has(uid)) {
-    await stopUserBot(uid, 'STOPPED', 'Stopping current worker for safe restart...');
+    await stopUserBot(uid, 'STOPPED', 'Stopping current worker for restart...');
   }
 
   return startUserBot(uid, email);
@@ -708,12 +734,12 @@ export async function handleUserConsoleCommand(
   }
 
   if (lower === '/stop' || (!worker && lower === 'stop')) {
-    const state = await stopUserBot(uid, 'STOPPED', `Stop requested via console by ${email}`);
+    const state = await stopUserBot(uid, 'EXPIRED', `Stop requested via console by ${email}`, Boolean(worker));
     return { state };
   }
 
   if (lower === '/restart' || (!worker && lower === 'restart')) {
-    const state = await restartUserBot(uid, email);
+    const state = await stopUserBot(uid, 'EXPIRED', `Restart requested via console by ${email}`, Boolean(worker));
     return { state };
   }
 

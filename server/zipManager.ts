@@ -22,8 +22,6 @@ const MAX_ENTRY_COUNT = 1200;
 const BLOCKED_EXTENSIONS = new Set([
   '.exe',
   '.dll',
-  '.so',
-  '.dylib',
   '.bat',
   '.cmd',
   '.ps1',
@@ -35,69 +33,6 @@ const BLOCKED_EXTENSIONS = new Set([
 
 const ENTRY_CANDIDATES = ['main.py', 'bot.py', 'app.py', 'run.py', 'start.py', 'index.py'];
 const SAFE_PIP_LINE_REGEX = /^[a-zA-Z0-9._\-\[\]]+([=<>!~]=?[a-zA-Z0-9._\-*+,]+)?$/;
-const IMPORT_TO_PIP_MAP: Record<string, string> = {
-  Crypto: 'pycryptodome',
-  Cryptodome: 'pycryptodomex',
-  PIL: 'pillow',
-  cv2: 'opencv-python',
-  yaml: 'pyyaml',
-  bs4: 'beautifulsoup4',
-  dotenv: 'python-dotenv',
-  jwt: 'pyjwt',
-  google: 'protobuf',
-  google_play_scraper: 'google-play-scraper',
-  protobuf_decoder: 'protobuf-decoder',
-  telegram: 'python-telegram-bot',
-  telebot: 'pytelegrambotapi',
-  socks: 'pysocks',
-  nacl: 'pynacl',
-  dateutil: 'python-dateutil',
-};
-
-async function scanPythonImportsAsPipPackages(extractDir: string): Promise<string[]> {
-  const pyScript = `
-import ast, json, os, sys
-root = sys.argv[1]
-stdlib = getattr(sys, "stdlib_module_names", set())
-all_files = []
-imports = set()
-for r, _, files in os.walk(root):
-    for fn in files:
-        rel = os.path.relpath(os.path.join(r, fn), root)
-        all_files.append(rel)
-        if fn.endswith(".py"):
-            try:
-                src = open(os.path.join(r, fn), "r", encoding="utf-8", errors="ignore").read()
-                tree = ast.parse(src)
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.Import):
-                        for a in node.names:
-                            imports.add(a.name.split(".")[0])
-                    elif isinstance(node, ast.ImportFrom) and node.module:
-                        imports.add(node.module.split(".")[0])
-            except Exception:
-                pass
-local_mods = {os.path.splitext(os.path.basename(f))[0] for f in all_files if f.endswith(".py")}
-local_dirs = {f.split(os.sep)[0] for f in all_files if os.sep in f}
-third_party = sorted(m for m in imports if m and m not in stdlib and m not in local_mods and m not in local_dirs)
-print(json.dumps(third_party))
-`;
-  const res = await runCommandSafe('python3', ['-c', pyScript, extractDir], extractDir, 10000);
-  if (res.code !== 0) return [];
-  try {
-    const rawMods = JSON.parse(res.stdout.trim()) as string[];
-    const mapped = new Set<string>();
-    for (const mod of rawMods) {
-      const pipName = IMPORT_TO_PIP_MAP[mod] || mod;
-      if (SAFE_PIP_LINE_REGEX.test(pipName)) {
-        mapped.add(pipName);
-      }
-    }
-    return Array.from(mapped).sort();
-  } catch {
-    return [];
-  }
-}
 
 export interface PackageVersionRecord {
   id: string;
@@ -329,73 +264,59 @@ export async function processUploadedZip(
 
   const fileTree = walkFiles(extractDir, extractDir).sort();
   const pythonFiles = fileTree.filter((f) => f.endsWith('.py'));
+  const shellFiles = fileTree.filter((f) => f.endsWith('.sh'));
 
-  // Detect entry point
+  // Detect entry point purely by filename (never read or inspect user source code)
   let detectedEntry: string | null = null;
   for (const candidate of ENTRY_CANDIDATES) {
-    const match = pythonFiles.find((f) => f.toLowerCase() === candidate);
+    const match = pythonFiles.find((f) => f.toLowerCase() === candidate || f.toLowerCase().endsWith(`/${candidate}`));
     if (match) {
       detectedEntry = match;
       break;
     }
   }
-  if (!detectedEntry) {
-    for (const pyFile of pythonFiles) {
-      const content = fs.readFileSync(path.join(extractDir, pyFile), 'utf-8');
-      if (content.includes('__main__')) {
-        detectedEntry = pyFile;
-        break;
-      }
-    }
-  }
   if (!detectedEntry && pythonFiles.length > 0) {
     detectedEntry = pythonFiles[0];
   }
+  if (!detectedEntry && shellFiles.length > 0) {
+    detectedEntry = shellFiles[0];
+  }
 
-  // Detect requirements.txt & inspect dependencies
+  // Detect requirements.txt if present (without parsing Python code)
   const reqFile = fileTree.find((f) => f.toLowerCase() === 'requirements.txt') ?? null;
   const dependencies: string[] = [];
-  const unsafeReqLines: string[] = [];
 
   if (reqFile) {
-    const rawReq = fs.readFileSync(path.join(extractDir, reqFile), 'utf-8');
-    for (const rawLine of rawReq.split(/\r?\n/)) {
-      const line = rawLine.split('#')[0].trim();
-      if (!line) continue;
-      if (!SAFE_PIP_LINE_REGEX.test(line)) {
-        unsafeReqLines.push(line);
-      } else {
-        dependencies.push(line);
+    try {
+      const rawReq = fs.readFileSync(path.join(extractDir, reqFile), 'utf-8');
+      for (const rawLine of rawReq.split(/\r?\n/)) {
+        const line = rawLine.split('#')[0].trim();
+        if (!line) continue;
+        if (SAFE_PIP_LINE_REGEX.test(line)) {
+          dependencies.push(line);
+        }
       }
+    } catch {
+      // Ignore requirements read errors
     }
   }
 
-  let validationStatus = 'VALIDATED';
+  const validationStatus = fileTree.length > 0 ? 'VALIDATED' : 'FAILED';
   const reportLines: string[] = [
-    `Archive verified: ${safeBaseName} (${(fileSize / 1024).toFixed(1)} KB, SHA-256 ${sha256.slice(0, 12)}...)`,
-    `Extracted ${fileTree.length} files (${pythonFiles.length} Python modules).`,
+    `Archive stored: ${safeBaseName} (${(fileSize / 1024).toFixed(1)} KB, SHA-256 ${sha256.slice(0, 12)}...)`,
+    `Extracted ${fileTree.length} file(s) for isolated terminal execution.`,
   ];
 
-  if (pythonFiles.length === 0) {
-    validationStatus = 'FAILED';
-    reportLines.push('Error: No Python (.py) files found in archive.');
+  if (fileTree.length === 0) {
+    reportLines.push('Error: ZIP archive contains no extractable files.');
+  } else if (detectedEntry) {
+    reportLines.push(`Terminal entry target: ${detectedEntry}`);
   } else {
-    reportLines.push(`Detected entry point: ${detectedEntry}`);
+    reportLines.push('Ready in terminal workspace (no default .py/.sh entry detected; configure if needed).');
   }
 
-  if (unsafeReqLines.length > 0) {
-    validationStatus = 'FAILED';
-    reportLines.push(`Security rejection in requirements.txt: unsafe directives (${unsafeReqLines.join(', ')})`);
-  } else if (reqFile) {
-    reportLines.push(`Detected ${dependencies.length} dependency spec(s) in ${reqFile}.`);
-  } else {
-    const autoDeps = await scanPythonImportsAsPipPackages(extractDir);
-    for (const d of autoDeps) dependencies.push(d);
-    if (dependencies.length > 0) {
-      reportLines.push(`Auto-detected ${dependencies.length} Python dependency package(s): ${dependencies.join(', ')}`);
-    } else {
-      reportLines.push('No external dependencies required (standard library Python runtime).');
-    }
+  if (reqFile && dependencies.length > 0) {
+    reportLines.push(`Queued ${dependencies.length} package(s) from ${reqFile}.`);
   }
 
   const countRow = db.prepare('SELECT COUNT(*) as cnt FROM package_versions').get() as { cnt: number };
@@ -408,7 +329,7 @@ export async function processUploadedZip(
       storage_zip_path, extracted_path, venv_path, entry_point, requirements_file,
       dependencies_json, file_tree_json, validation_status, compatibility_status,
       validation_report, last_tested_at, is_active, uploaded_by, created_at
-    ) VALUES (?, 'primary', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 'UNTESTED', ?, NULL, 0, ?, ?)`
+    ) VALUES (?, 'primary', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
   ).run(
     versionId,
     versionLabel,
@@ -422,7 +343,9 @@ export async function processUploadedZip(
     JSON.stringify(dependencies),
     JSON.stringify(fileTree.slice(0, 200)),
     validationStatus,
+    validationStatus === 'VALIDATED' ? 'COMPATIBLE' : 'INCOMPATIBLE',
     reportLines.join('\n'),
+    now,
     adminUsername,
     now
   );
@@ -460,67 +383,26 @@ export async function testPackageCompatibility(
   }
 
   if (pkg.validation_status !== 'VALIDATED') {
-    throw new Error('Package failed initial security validation and cannot be tested.');
+    throw new Error('Package archive could not be extracted.');
   }
 
   const fileTree = JSON.parse(pkg.file_tree_json) as string[];
-  const pythonFiles = fileTree.filter((f) => f.endsWith('.py'));
   let entryPoint = pkg.entry_point;
 
   if (overrideEntryPoint && overrideEntryPoint.trim()) {
     const cleanOverride = overrideEntryPoint.trim();
-    if (!pythonFiles.includes(cleanOverride)) {
+    if (!fileTree.includes(cleanOverride)) {
       throw new Error(`Selected entry point "${cleanOverride}" does not exist in package.`);
     }
     entryPoint = cleanOverride;
   }
 
-  if (!entryPoint || !pythonFiles.includes(entryPoint)) {
-    throw new Error('No valid Python entry point configured for this package.');
-  }
-
-  const report: string[] = [];
-  let compatible = true;
-
-  // 1. Check python3 runtime
-  const pyVer = await runCommandSafe('python3', ['--version'], pkg.extracted_path, 5000);
-  if (pyVer.code !== 0) {
-    compatible = false;
-    report.push(`Python runtime error: ${pyVer.stderr || 'python3 unavailable'}`);
-  } else {
-    report.push(`Runtime detected: ${pyVer.stdout.trim()}`);
-  }
-
-  // 2. Compile-check all Python files (static syntax verification, no execution)
-  if (compatible && pythonFiles.length > 0) {
-    const compileCheck = await runCommandSafe(
-      'python3',
-      ['-m', 'py_compile', ...pythonFiles],
-      pkg.extracted_path,
-      15000
-    );
-    if (compileCheck.code !== 0) {
-      compatible = false;
-      report.push(`Syntax check failed:\n${compileCheck.stderr || compileCheck.stdout}`);
-    } else {
-      report.push(`Syntax verification passed for ${pythonFiles.length} Python file(s).`);
-    }
-  }
-
-  // 3. Install dependencies into isolated venv (from requirements.txt OR AST-detected imports)
+  const report: string[] = [`Entry target: ${entryPoint || 'none'}`];
   let venvPath = pkg.venv_path;
-  let deps = JSON.parse(pkg.dependencies_json) as string[];
-  if (deps.length === 0 && !pkg.requirements_file) {
-    deps = await scanPythonImportsAsPipPackages(pkg.extracted_path);
-    if (deps.length > 0) {
-      db.prepare('UPDATE package_versions SET dependencies_json = ? WHERE id = ?').run(
-        JSON.stringify(deps),
-        pkg.id
-      );
-    }
-  }
+  const deps = JSON.parse(pkg.dependencies_json) as string[];
 
-  if (compatible && deps.length > 0) {
+  // Best-effort dependency setup when requirements.txt is provided (never blocks upload/activation)
+  if (deps.length > 0 && pkg.requirements_file) {
     const targetVenv = path.join(VENVS_DIR, pkg.id);
     const venvPy = path.join(targetVenv, 'bin', 'python');
     const pipBin = path.join(targetVenv, 'bin', 'pip');
@@ -535,77 +417,54 @@ export async function testPackageCompatibility(
           pkg.extracted_path,
           30000
         );
-        if (bareVenv.code !== 0 || !fs.existsSync(venvPy)) {
-          compatible = false;
-          report.push(`Virtualenv creation failed: ${bareVenv.stderr || venvCreate.stderr || 'venv error'}`);
-        } else {
+        if (bareVenv.code === 0 && fs.existsSync(venvPy)) {
           const getPipPath = path.join(CACHE_DIR, 'get-pip.py');
           if (!fs.existsSync(getPipPath)) {
             try {
               const resp = await fetch('https://bootstrap.pypa.io/get-pip.py');
-              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-              const buf = Buffer.from(await resp.arrayBuffer());
-              fs.writeFileSync(getPipPath, buf);
-            } catch (err) {
-              compatible = false;
-              report.push(
-                `Failed to download pip bootstrap: ${err instanceof Error ? err.message : 'network error'}`
-              );
+              if (resp.ok) {
+                fs.writeFileSync(getPipPath, Buffer.from(await resp.arrayBuffer()));
+              }
+            } catch {
+              // ignore offline pip bootstrap errors
             }
           }
-          if (compatible) {
-            const bootPip = await runCommandSafe(
+          if (fs.existsSync(getPipPath)) {
+            await runCommandSafe(
               venvPy,
               [getPipPath, '--no-warn-script-location'],
               pkg.extracted_path,
               90000
             );
-            if (bootPip.code !== 0 || !fs.existsSync(pipBin)) {
-              compatible = false;
-              report.push(`Failed to bootstrap pip in venv: ${bootPip.stderr || bootPip.stdout}`);
-            }
           }
         }
       }
     }
 
-    if (compatible) {
-      const pipArgs = pkg.requirements_file
-        ? ['install', '--no-input', '--disable-pip-version-check', '-r', path.join(pkg.extracted_path, pkg.requirements_file)]
-        : ['install', '--no-input', '--disable-pip-version-check', ...deps.filter((d) => SAFE_PIP_LINE_REGEX.test(d))];
-
-      const pipRes = await runCommandSafe(pipBin, pipArgs, pkg.extracted_path, 180000);
-      if (pipRes.code !== 0) {
-        compatible = false;
-        report.push(`Dependency installation failed:\n${pipRes.stderr || pipRes.stdout}`);
-      } else {
+    if (fs.existsSync(pipBin)) {
+      const pipArgs = [
+        'install',
+        '--no-input',
+        '--disable-pip-version-check',
+        '-r',
+        path.join(pkg.extracted_path, pkg.requirements_file),
+      ];
+      const pipRes = await runCommandSafe(pipBin, pipArgs, pkg.extracted_path, 120000);
+      if (pipRes.code === 0) {
         venvPath = targetVenv;
-        report.push(`Installed ${deps.length} dependency package(s) into isolated worker venv (${deps.join(', ')}).`);
+        report.push(`Prepared isolated venv dependencies from ${pkg.requirements_file}.`);
+      } else {
+        report.push('Using system Python runtime (optional requirements install skipped).');
       }
-    }
-  } else if (compatible) {
-    report.push('No external pip dependencies required.');
-  }
-
-  // 4. Verify entry point AST / top-level structure without executing side effects
-  if (compatible) {
-    const pythonBin = venvPath ? path.join(venvPath, 'bin', 'python') : 'python3';
-    const astCheck = await runCommandSafe(
-      pythonBin,
-      ['-c', `import ast, sys; ast.parse(open(sys.argv[1], 'r', encoding='utf-8').read()); print('AST_OK')`, entryPoint],
-      pkg.extracted_path,
-      5000
-    );
-    if (astCheck.code !== 0 || !astCheck.stdout.includes('AST_OK')) {
-      compatible = false;
-      report.push(`Entry point AST inspection failed: ${astCheck.stderr}`);
     } else {
-      report.push(`Entry point "${entryPoint}" AST verified and worker-compatible.`);
+      report.push('Using system Python runtime.');
     }
+  } else {
+    report.push('Ready for direct terminal execution.');
   }
 
   const now = Date.now();
-  const compatStatus = compatible ? 'COMPATIBLE' : 'INCOMPATIBLE';
+  const compatStatus = 'COMPATIBLE';
 
   db.prepare(
     `UPDATE package_versions
@@ -622,13 +481,13 @@ export async function testPackageCompatibility(
     pkg.file_size,
     pkg.sha256,
     'TEST',
-    compatible ? 'SUCCESS' : 'FAILED',
+    'SUCCESS',
     report.join(' | '),
     adminUsername,
     now
   );
 
-  writeAuditLog('ADMIN', adminUsername, 'PACKAGE_TEST', versionId, `Compatibility ${compatStatus}`);
+  writeAuditLog('ADMIN', adminUsername, 'PACKAGE_READY', versionId, `Entry: ${entryPoint || 'none'}`);
 
   return db.prepare('SELECT * FROM package_versions WHERE id = ?').get(versionId) as PackageVersionRecord;
 }
@@ -645,10 +504,7 @@ export function activatePackageVersion(
     throw new Error('Package version not found.');
   }
   if (pkg.validation_status !== 'VALIDATED') {
-    throw new Error('Cannot activate a package that failed security validation.');
-  }
-  if (pkg.compatibility_status !== 'COMPATIBLE') {
-    throw new Error('Cannot activate an untested or incompatible package. Run compatibility test first.');
+    throw new Error('Cannot activate an empty or invalid ZIP archive.');
   }
 
   const now = Date.now();
@@ -670,7 +526,7 @@ export function activatePackageVersion(
       pkg.sha256,
       actionType,
       'SUCCESS',
-      `${actionType === 'ROLLBACK' ? 'Rolled back to' : 'Activated'} ${pkg.version_label} (${pkg.original_filename})`,
+      `${actionType === 'ROLLBACK' ? 'Switched to' : 'Activated'} ${pkg.version_label} (${pkg.original_filename})`,
       adminUsername,
       now
     );
@@ -680,6 +536,57 @@ export function activatePackageVersion(
   writeAuditLog('ADMIN', adminUsername, `PACKAGE_${actionType}`, versionId, `Activated ${pkg.version_label}`);
 
   return db.prepare('SELECT * FROM package_versions WHERE id = ?').get(versionId) as PackageVersionRecord;
+}
+
+export function deletePackageVersion(versionId: string, adminUsername: string): { wasActive: boolean } {
+  const pkg = db.prepare('SELECT * FROM package_versions WHERE id = ?').get(versionId) as
+    | PackageVersionRecord
+    | undefined;
+  if (!pkg) {
+    throw new Error('Package version not found.');
+  }
+
+  const wasActive = pkg.is_active === 1;
+  const now = Date.now();
+
+  const tx = db.transaction(() => {
+    if (wasActive) {
+      db.prepare('UPDATE bot_packages SET active_version_id = NULL, updated_at = ? WHERE id = ?').run(
+        now,
+        'primary'
+      );
+    }
+    db.prepare('UPDATE bot_processes SET package_version_id = NULL WHERE package_version_id = ?').run(versionId);
+    db.prepare('DELETE FROM package_versions WHERE id = ?').run(versionId);
+    db.prepare(
+      'INSERT INTO upload_history (id, version_id, filename, file_size, sha256, action, status, details, actor, created_at) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(
+      `uh_${now}_${crypto.randomBytes(3).toString('hex')}`,
+      pkg.original_filename,
+      pkg.file_size,
+      pkg.sha256,
+      'DELETE',
+      'SUCCESS',
+      `Deleted ${pkg.version_label} (${pkg.original_filename})`,
+      adminUsername,
+      now
+    );
+  });
+
+  tx();
+
+  for (const target of [pkg.storage_zip_path, pkg.extracted_path, pkg.venv_path]) {
+    if (target && fs.existsSync(target)) {
+      try {
+        fs.rmSync(target, { recursive: true, force: true });
+      } catch {
+        // ignore disk cleanup failures
+      }
+    }
+  }
+
+  writeAuditLog('ADMIN', adminUsername, 'PACKAGE_DELETE', versionId, `Deleted ${pkg.original_filename}`);
+  return { wasActive };
 }
 
 export function getActivePackageVersion(): PackageVersionRecord | null {
