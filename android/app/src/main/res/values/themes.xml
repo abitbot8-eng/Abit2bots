@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.AbitGuildBots" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">#03050C</item>
+        <item name="android:statusBarColor">#03050C</item>
+        <item name="android:navigationBarColor">#03050C</item>
+    </style>
+</resources>

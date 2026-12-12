@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">ABIT FFYT GUILD BOTS</string>
+    <string name="wheel_badge_text">ABIT\nBOTS</string>
+    <string name="notif_channel_name">ABIT Background Service</string>
+    <string name="notif_title">ABIT FFYT GUILD BOTS</string>
+    <string name="notif_text">Background connection active · Tap to open console</string>
+</resources>

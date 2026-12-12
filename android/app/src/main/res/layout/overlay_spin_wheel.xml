@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="76dp"
+    android:layout_height="76dp"
+    android:clipChildren="false"
+    android:clipToPadding="false">
+
+    <ImageView
+        android:id="@+id/wheelSpinnerImage"
+        android:layout_width="68dp"
+        android:layout_height="68dp"
+        android:layout_gravity="center"
+        android:contentDescription="@string/app_name"
+        android:src="@drawable/ic_spin_wheel" />
+
+    <TextView
+        android:id="@+id/wheelCenterText"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_wheel_hub"
+        android:gravity="center"
+        android:lineSpacingMultiplier="0.9"
+        android:text="@string/wheel_badge_text"
+        android:textColor="#FFFFFF"
+        android:textSize="7.5sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/wheelCloseBtn"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:layout_gravity="top|end"
+        android:background="@drawable/bg_cut_target"
+        android:gravity="center"
+        android:text="✕"
+        android:textColor="#FFFFFF"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+</FrameLayout>

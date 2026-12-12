@@ -1,0 +1,94 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+  }
+
+  body {
+    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+    background-color: #03050c;
+    color: #f1f5f9;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Outfit', system-ui, sans-serif;
+  }
+
+  .font-mono, code, pre {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes rgb-border-flow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes cursor-blink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0;
+  }
+}
+
+.rgb-border-animated {
+  position: relative;
+  background: linear-gradient(120deg, #06b6d4, #a855f7, #ef4444, #06b6d4);
+  background-size: 260% 260%;
+  animation: rgb-border-flow 5s ease infinite;
+}
+
+.rgb-glow-cyan {
+  box-shadow: 0 0 24px -6px rgba(6, 182, 212, 0.55);
+}
+
+.rgb-glow-purple {
+  box-shadow: 0 0 24px -6px rgba(168, 85, 247, 0.55);
+}
+
+.rgb-glow-red {
+  box-shadow: 0 0 24px -6px rgba(239, 68, 68, 0.55);
+}
+
+.terminal-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 14px;
+  background-color: #22d3ee;
+  box-shadow: 0 0 8px rgba(34, 211, 238, 0.8);
+  vertical-align: middle;
+  animation: cursor-blink 1s step-end infinite;
+}
+
+/* Sleek thin scrollbar strictly inside terminal output */
+.cyber-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.cyber-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.cyber-scroll::-webkit-scrollbar-thumb {
+  background: rgba(6, 182, 212, 0.35);
+  border-radius: 9999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rgb-border-animated {
+    animation: none;
+  }
+  .terminal-cursor {
+    animation: none;
+  }
+}
