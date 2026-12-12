@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.Outline;
 import android.net.Uri;
 import android.os.Build;
@@ -49,6 +50,8 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
+import org.json.JSONObject;
+
 public class MainActivity extends AppCompatActivity {
 
     private static final String PREFS_NAME = "abit_guild_prefs";
@@ -80,6 +83,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean mainFrameFailedThisLoad = false;
     private int mainFrameRetryCount = 0;
     private String currentTargetUrl = BuildConfig.APP_URL;
+    private String pendingApkAuthScript = null;
 
     private Dialog oauthPopupDialog;
     private ValueCallback<Uri[]> filePathCallback;
@@ -141,6 +145,7 @@ public class MainActivity extends AppCompatActivity {
 
         configureWebView(mainWebView, false);
         mainWebView.addJavascriptInterface(new AbitAndroidBridge(), "AbitAndroidBridge");
+        handleIncomingAuthIntent(getIntent());
         loadTargetUrl(currentTargetUrl);
 
         requestInitialPermissionsOnce();
@@ -450,6 +455,11 @@ public class MainActivity extends AppCompatActivity {
                     }
                     pageFinishedLoaded = true;
                     maybeDismissSplash();
+                    if (pendingApkAuthScript != null && mainWebView != null) {
+                        String script = pendingApkAuthScript;
+                        pendingApkAuthScript = null;
+                        mainWebView.evaluateJavascript(script, null);
+                    }
                 }
             }
 
@@ -668,6 +678,74 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingAuthIntent(intent);
+    }
+
+    private void handleIncomingAuthIntent(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        Uri data = intent.getData();
+        if (data == null) {
+            return;
+        }
+        String scheme = data.getScheme() != null ? data.getScheme().toLowerCase() : "";
+        String host = data.getHost() != null ? data.getHost().toLowerCase() : "";
+        if (!"abitbots".equals(scheme) || !"auth-callback".equals(host)) {
+            return;
+        }
+
+        String accessToken = data.getQueryParameter("access_token");
+        String idToken = data.getQueryParameter("id_token");
+        String target = data.getQueryParameter("target");
+        String err = data.getQueryParameter("error");
+
+        String script = "window.__abitApkGoogleAuth && window.__abitApkGoogleAuth("
+                + JSONObject.quote(accessToken != null ? accessToken : "") + ","
+                + JSONObject.quote(idToken != null ? idToken : "") + ","
+                + JSONObject.quote(target != null ? target : "user") + ","
+                + JSONObject.quote(err != null ? err : "")
+                + ");";
+
+        intent.setData(null);
+        if (pageFinishedLoaded && !mainFrameFailedThisLoad && mainWebView != null) {
+            mainWebView.evaluateJavascript(script, null);
+        } else {
+            pendingApkAuthScript = script;
+        }
+    }
+
+    private void openChromeCustomTabGoogleAuth(String target) {
+        String baseUrl = currentTargetUrl;
+        try {
+            Uri parsed = Uri.parse(currentTargetUrl);
+            if (parsed.getScheme() != null && parsed.getAuthority() != null) {
+                baseUrl = parsed.getScheme() + "://" + parsed.getAuthority();
+            }
+        } catch (Exception ignored) {
+            baseUrl = BuildConfig.APP_URL;
+        }
+
+        String safeTarget = "admin".equals(target) ? "admin" : "user";
+        String authUrl = baseUrl + "/?apk_google_auth=1&target=" + Uri.encode(safeTarget);
+
+        try {
+            Intent customTabsIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(authUrl));
+            Bundle extras = new Bundle();
+            extras.putBinder("android.support.customtabs.extra.SESSION", null);
+            customTabsIntent.putExtras(extras);
+            customTabsIntent.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", Color.parseColor("#03050C"));
+            customTabsIntent.putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true);
+            startActivity(customTabsIntent);
+        } catch (Exception e) {
+            Toast.makeText(this, "No browser found for Google account picker.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         if (FloatingWheelService.isServiceActive) {
@@ -730,6 +808,11 @@ public class MainActivity extends AppCompatActivity {
                 hideIntent.setAction(FloatingWheelService.ACTION_HIDE_WHEEL);
                 startService(hideIntent);
             });
+        }
+
+        @JavascriptInterface
+        public void startGoogleSignIn(String target) {
+            runOnUiThread(() -> openChromeCustomTabGoogleAuth(target));
         }
     }
 }

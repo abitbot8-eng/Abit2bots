@@ -1,14 +1,20 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import type { NextFunction, Request, Response } from 'express';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { db, writeAuditLog } from './db.ts';
 
-const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
+const configCandidates = [
+  path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  path.resolve(currentDir, '..', 'firebase-applet-config.json'),
+];
+const configPath = configCandidates.find((p) => fs.existsSync(p));
 let firebaseProjectId = '';
-if (fs.existsSync(configPath)) {
+if (configPath) {
   try {
     const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as { projectId?: string };
     firebaseProjectId = parsed.projectId ?? '';
@@ -218,11 +224,25 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<Authentica
 }
 
 export async function verifyAnyUserToken(token: string): Promise<AuthenticatedUser> {
-  const localUser = verifyUserToken(token);
-  if (localUser) {
-    return localUser;
+  const clean = (token || '').trim();
+  if (!clean || clean === 'null' || clean === 'undefined') {
+    throw new Error('Session expired. Please sign in again.');
   }
-  return verifyFirebaseIdToken(token);
+
+  const segments = clean.split('.');
+  if (segments.length === 2) {
+    const localUser = verifyUserToken(clean);
+    if (localUser) {
+      return localUser;
+    }
+    throw new Error('Session expired. Please sign in again.');
+  }
+
+  if (segments.length === 3) {
+    return verifyFirebaseIdToken(clean);
+  }
+
+  throw new Error('Invalid session token. Please sign in again.');
 }
 
 export function setUserSessionCookie(res: Response, token: string): void {
@@ -300,9 +320,9 @@ export async function requireFirebaseUser(
   res: Response,
   next: NextFunction
 ): Promise<void> {
+  let viaCookie = false;
   try {
     let token: string | null = null;
-    let viaCookie = false;
 
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -347,6 +367,9 @@ export async function requireFirebaseUser(
     req.authUser = user;
     next();
   } catch (err) {
+    if (viaCookie) {
+      clearUserSessionCookie(res);
+    }
     const msg = err instanceof Error ? err.message : 'Invalid session token';
     res.status(401).json({ error: `Authentication failed: ${msg}` });
   }

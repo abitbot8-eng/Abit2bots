@@ -9,6 +9,8 @@ import {
   auth,
   extractFirebaseEmail,
   getRedirectResult,
+  GoogleAuthProvider,
+  signInWithCredential,
   signOut,
   syncUserProfileToFirestore,
   testConnection,
@@ -19,6 +21,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { UserDashboard } from './components/UserDashboard';
 import { AdminPanel } from './components/AdminPanel';
 import { SplashScreen } from './components/SplashScreen';
+import { ApkGoogleAuthScreen } from './components/ApkGoogleAuthScreen';
 
 type ViewMode = 'dashboard' | 'admin';
 
@@ -35,8 +38,13 @@ function toAppUserFromFirebase(fbUser: FirebaseUser): AppUser {
 }
 
 export default function App() {
+  const searchParams = new URLSearchParams(window.location.search);
+  const isApkGoogleAuthMode = searchParams.get('apk_google_auth') === '1';
+  const apkAuthTarget: 'user' | 'admin' =
+    searchParams.get('target') === 'admin' ? 'admin' : 'user';
+
   const [showSplash, setShowSplash] = useState<boolean>(
-    () => !window.AbitAndroidBridge?.isAndroidApp?.()
+    () => !isApkGoogleAuthMode && !window.AbitAndroidBridge?.isAndroidApp?.()
   );
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<AppUser | null>(null);
@@ -69,10 +77,48 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (isApkGoogleAuthMode) {
+      return;
+    }
+
     let active = true;
+
+    window.__abitApkGoogleAuth = async (accessToken, idToken, target, errorMessage) => {
+      if (!active) return;
+      if (errorMessage) {
+        if (errorMessage !== 'Cancelled') {
+          setAuthRedirectError(errorMessage);
+        }
+        return;
+      }
+      if (!accessToken && !idToken) {
+        setAuthRedirectError('Google credential was empty. Please try again.');
+        return;
+      }
+      try {
+        const cred = GoogleAuthProvider.credential(idToken || null, accessToken || null);
+        const result = await signInWithCredential(auth, cred);
+        if (!active) return;
+        if (result.user) {
+          setUser(toAppUserFromFirebase(result.user));
+          setAuthRedirectError(null);
+          if (target === 'admin') {
+            sessionStorage.removeItem('abit_admin_logged_out');
+            navigateView('admin');
+          }
+        }
+      } catch (err) {
+        if (active) {
+          setAuthRedirectError(
+            err instanceof Error ? err.message : 'Failed to complete Google sign-in.'
+          );
+        }
+      }
+    };
 
     const bootstrapSession = async () => {
       try {
+        await auth.authStateReady().catch(() => null);
         const redirectRes = await getRedirectResult(auth);
         if (active && redirectRes?.user) {
           setUser(toAppUserFromFirebase(redirectRes.user));
@@ -125,9 +171,10 @@ export default function App() {
 
     return () => {
       active = false;
+      delete window.__abitApkGoogleAuth;
       unsubscribe();
     };
-  }, []);
+  }, [isApkGoogleAuthMode]);
 
   const handleLogout = async () => {
     try {
@@ -146,6 +193,14 @@ export default function App() {
     }
     setUser(null);
   };
+
+  if (isApkGoogleAuthMode) {
+    return (
+      <ErrorBoundary>
+        <ApkGoogleAuthScreen target={apkAuthTarget} />
+      </ErrorBoundary>
+    );
+  }
 
   if (!authReady) {
     return (

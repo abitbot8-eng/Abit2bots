@@ -4,6 +4,7 @@ import path from 'path';
 import { spawn } from 'child_process';
 import AdmZip from 'adm-zip';
 import { db, writeAuditLog } from './db.ts';
+import { ensurePythonRuntime } from './pythonRuntime.ts';
 
 const RUNTIME_DIR = path.resolve(process.cwd(), 'runtime');
 const STORAGE_ZIPS_DIR = path.join(RUNTIME_DIR, 'zips');
@@ -32,7 +33,8 @@ const BLOCKED_EXTENSIONS = new Set([
 ]);
 
 const ENTRY_CANDIDATES = ['main.py', 'bot.py', 'app.py', 'run.py', 'start.py', 'index.py'];
-const SAFE_PIP_LINE_REGEX = /^[a-zA-Z0-9._\-\[\]]+([=<>!~]=?[a-zA-Z0-9._\-*+,]+)?$/;
+const SAFE_PIP_LINE_REGEX =
+  /^[a-zA-Z0-9._\-\[\]]+(\s*[=<>!~]=?\s*[a-zA-Z0-9._\-*+,]+(\s*,\s*[=<>!~]=?\s*[a-zA-Z0-9._\-*+,]+)*)?$/;
 
 export interface PackageVersionRecord {
   id: string;
@@ -265,6 +267,7 @@ export async function processUploadedZip(
   const fileTree = walkFiles(extractDir, extractDir).sort();
   const pythonFiles = fileTree.filter((f) => f.endsWith('.py'));
   const shellFiles = fileTree.filter((f) => f.endsWith('.sh'));
+  const jsFiles = fileTree.filter((f) => f.endsWith('.js') || f.endsWith('.mjs'));
 
   // Detect entry point purely by filename (never read or inspect user source code)
   let detectedEntry: string | null = null;
@@ -281,9 +284,15 @@ export async function processUploadedZip(
   if (!detectedEntry && shellFiles.length > 0) {
     detectedEntry = shellFiles[0];
   }
+  if (!detectedEntry && jsFiles.length > 0) {
+    detectedEntry = jsFiles[0];
+  }
 
   // Detect requirements.txt if present (without parsing Python code)
-  const reqFile = fileTree.find((f) => f.toLowerCase() === 'requirements.txt') ?? null;
+  const reqFile =
+    fileTree.find((f) => f.toLowerCase() === 'requirements.txt') ??
+    fileTree.find((f) => f.toLowerCase().endsWith('/requirements.txt')) ??
+    null;
   const dependencies: string[] = [];
 
   if (reqFile) {
@@ -403,16 +412,22 @@ export async function testPackageCompatibility(
 
   // Best-effort dependency setup when requirements.txt is provided (never blocks upload/activation)
   if (deps.length > 0 && pkg.requirements_file) {
+    const runtime = await ensurePythonRuntime();
     const targetVenv = path.join(VENVS_DIR, pkg.id);
     const venvPy = path.join(targetVenv, 'bin', 'python');
     const pipBin = path.join(targetVenv, 'bin', 'pip');
 
     if (!fs.existsSync(pipBin)) {
-      const venvCreate = await runCommandSafe('python3', ['-m', 'venv', targetVenv], pkg.extracted_path, 30000);
+      const venvCreate = await runCommandSafe(
+        runtime.pythonBin,
+        ['-m', 'venv', targetVenv],
+        pkg.extracted_path,
+        30000
+      );
       if (venvCreate.code !== 0 || !fs.existsSync(pipBin)) {
         fs.rmSync(targetVenv, { recursive: true, force: true });
         const bareVenv = await runCommandSafe(
-          'python3',
+          runtime.pythonBin,
           ['-m', 'venv', '--without-pip', targetVenv],
           pkg.extracted_path,
           30000
@@ -454,10 +469,30 @@ export async function testPackageCompatibility(
         venvPath = targetVenv;
         report.push(`Prepared isolated venv dependencies from ${pkg.requirements_file}.`);
       } else {
-        report.push('Using system Python runtime (optional requirements install skipped).');
+        report.push('Using managed Python runtime (optional requirements install skipped).');
+      }
+    } else if (runtime.hasPip) {
+      const pipRes = await runCommandSafe(
+        runtime.pythonBin,
+        [
+          '-m',
+          'pip',
+          'install',
+          '--no-input',
+          '--disable-pip-version-check',
+          '-r',
+          path.join(pkg.extracted_path, pkg.requirements_file),
+        ],
+        pkg.extracted_path,
+        120000
+      );
+      if (pipRes.code === 0) {
+        report.push(`Installed dependencies from ${pkg.requirements_file} in managed runtime.`);
+      } else {
+        report.push('Using managed Python runtime.');
       }
     } else {
-      report.push('Using system Python runtime.');
+      report.push('Using managed Python runtime.');
     }
   } else {
     report.push('Ready for direct terminal execution.');

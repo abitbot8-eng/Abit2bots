@@ -71,7 +71,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   };
 
-  const handleGoogleSignIn = async () => {
+  const handleGooglePopupSignIn = async () => {
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -117,6 +117,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleGoogleSignIn = async () => {
+    if (window.AbitAndroidBridge?.startGoogleSignIn) {
+      setError(null);
+      setNotice('Opening your phone Gmail account picker...');
+      window.AbitAndroidBridge.startGoogleSignIn('user');
+      return;
+    }
+    await handleGooglePopupSignIn();
   };
 
   const handleGoogleRedirectFallback = async () => {
@@ -379,6 +389,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <p className="text-center text-[10px] text-slate-400">
                 Sign in or instant sign up with Firebase Google Auth
               </p>
+              {window.AbitAndroidBridge?.startGoogleSignIn && (
+                <div className="text-center">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleGooglePopupSignIn}
+                    className="text-[10px] text-cyan-300/80 hover:text-cyan-200 underline"
+                  >
+                    Or type Gmail manually inside app
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="relative flex items-center">

@@ -25,6 +25,7 @@ import {
   Settings,
   Trash2,
 } from 'lucide-react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   auth,
   extractFirebaseEmail,
@@ -201,8 +202,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
     };
 
     void initAdminAuth();
+
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (!active || !fbUser) return;
+      const loggedOutManually = sessionStorage.getItem('abit_admin_logged_out') === '1';
+      if (loggedOutManually) return;
+      const email = extractFirebaseEmail(fbUser).toLowerCase();
+      if (email === OWNER_ADMIN_EMAIL && !autoTriedRef.current) {
+        autoTriedRef.current = true;
+        void verifyGoogleUserAsOwner(fbUser).catch((err) => {
+          if (active) {
+            setAuthError(err instanceof Error ? err.message : 'Owner Google verification failed.');
+          }
+        });
+      }
+    });
+
     return () => {
       active = false;
+      unsubAuth();
     };
   }, []);
 
@@ -354,6 +372,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToUser }) => {
       let targetUser = currentEmail === OWNER_ADMIN_EMAIL ? current : null;
 
       if (!targetUser) {
+        if (window.AbitAndroidBridge?.startGoogleSignIn) {
+          sessionStorage.removeItem('abit_admin_logged_out');
+          autoTriedRef.current = false;
+          window.AbitAndroidBridge.startGoogleSignIn('admin');
+          return;
+        }
         try {
           const res = await signInWithPopup(auth, googleProvider);
           targetUser = res.user;

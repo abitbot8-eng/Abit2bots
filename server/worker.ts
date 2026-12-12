@@ -6,7 +6,8 @@ import type { Server as HttpServer } from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { db, writeAuditLog } from './db.ts';
 import { extractUserCookie, verifyAdminToken, verifyAnyUserToken } from './auth.ts';
-import { getActivePackageVersion } from './zipManager.ts';
+import { ensurePythonRuntime } from './pythonRuntime.ts';
+import { getActivePackageVersion, testPackageCompatibility } from './zipManager.ts';
 
 const WORKSPACES_DIR = path.resolve(process.cwd(), 'runtime', 'workspaces');
 if (!fs.existsSync(WORKSPACES_DIR)) {
@@ -236,19 +237,34 @@ function cleanTerminalControlSequences(raw: string): string {
 }
 
 const PTY_RUNNER_SCRIPT = `
-import ctypes, fcntl, os, pty, select, signal, struct, sys, termios
+import ctypes, fcntl, os, pty, select, signal, struct, subprocess, sys, termios
 
 entry = sys.argv[1]
-pid, master_fd = pty.fork()
+node_bin = sys.argv[2] if len(sys.argv) > 2 else "node"
+
+def _resolve_cmd():
+    if entry.endswith(".sh"):
+        shell_bin = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
+        return shell_bin, [shell_bin, entry]
+    if entry.endswith(".js") or entry.endswith(".mjs"):
+        return node_bin, [node_bin, entry]
+    return sys.executable, [sys.executable, "-u", entry]
+
+cmd_bin, cmd_argv = _resolve_cmd()
+
+try:
+    pid, master_fd = pty.fork()
+except OSError:
+    proc = subprocess.Popen(cmd_argv, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr)
+    sys.exit(proc.wait())
+
 if pid == 0:
     try:
         libc = ctypes.CDLL("libc.so.6")
         libc.prctl(1, signal.SIGKILL)
     except Exception:
         pass
-    if entry.endswith(".sh"):
-        os.execv("/bin/bash", ["/bin/bash", entry])
-    os.execv(sys.executable, [sys.executable, "-u", entry])
+    os.execv(cmd_bin, cmd_argv)
 
 try:
     fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 80, 0, 0))
@@ -479,12 +495,31 @@ export async function startUserBot(
     throw new Error('Active bot package has no entry file configured.');
   }
 
+  if (!fs.existsSync(activePkg.extracted_path)) {
+    throw new Error('Bot package files are missing on server. Please re-upload the ZIP in Admin.');
+  }
+
+  // Ensure Python runtime is ready BEFORE redeeming user access key
+  const runtime = await ensurePythonRuntime();
+
+  let effectivePkg = activePkg;
+  if (
+    effectivePkg.requirements_file &&
+    (!effectivePkg.venv_path || !fs.existsSync(path.join(effectivePkg.venv_path, 'bin', 'python')))
+  ) {
+    try {
+      effectivePkg = await testPackageCompatibility(effectivePkg.id, email);
+    } catch {
+      // Fall back to base Python runtime if optional pip step fails
+    }
+  }
+
   const redeemed = validateAndRedeemKeyForUser(uid, email, providedKeyCode);
-  const workspaceDir = syncUserWorkspace(uid, activePkg.extracted_path, activePkg.id);
+  const workspaceDir = syncUserWorkspace(uid, effectivePkg.extracted_path, effectivePkg.id);
   const pythonBin =
-    activePkg.venv_path && fs.existsSync(path.join(activePkg.venv_path, 'bin', 'python'))
-      ? path.join(activePkg.venv_path, 'bin', 'python')
-      : 'python3';
+    effectivePkg.venv_path && fs.existsSync(path.join(effectivePkg.venv_path, 'bin', 'python'))
+      ? path.join(effectivePkg.venv_path, 'bin', 'python')
+      : runtime.pythonBin;
 
   const now = Date.now();
   db.prepare(
@@ -500,17 +535,19 @@ export async function startUserBot(
        stopped_at = NULL,
        last_exit_code = NULL,
        updated_at = excluded.updated_at`
-  ).run(uid, activePkg.id, redeemed.keyId, workspaceDir, now, now);
+  ).run(uid, effectivePkg.id, redeemed.keyId, workspaceDir, now, now);
 
   appendExecutionLog(
     uid,
     'SYSTEM',
-    `Starting ${activePkg.original_filename} (${activePkg.version_label}) using key ${redeemed.keyCode}...`
+    `Starting ${effectivePkg.original_filename} (${effectivePkg.version_label}) using key ${redeemed.keyCode}...`
   );
   pushSnapshot(uid);
 
+  const pythonDir = path.dirname(pythonBin);
+  const basePath = process.env.PATH || '/usr/local/bin:/usr/bin:/bin';
   const sanitizedEnv: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
+    PATH: pythonDir && pythonDir !== '.' ? `${pythonDir}:${basePath}` : basePath,
     HOME: workspaceDir,
     TERM: 'xterm-256color',
     COLORTERM: 'truecolor',
@@ -522,7 +559,7 @@ export async function startUserBot(
     PYTHONIOENCODING: 'utf-8',
     PYTHONUNBUFFERED: '1',
     ABIT_GUILD_UID: uid,
-    ABIT_PACKAGE_VERSION: activePkg.version_label,
+    ABIT_PACKAGE_VERSION: effectivePkg.version_label,
   };
 
   for (const key of [
@@ -540,7 +577,7 @@ export async function startUserBot(
     if (process.env[key]) sanitizedEnv[key] = process.env[key];
   }
 
-  const child = spawn(pythonBin, ['-u', '-c', PTY_RUNNER_SCRIPT, activePkg.entry_point], {
+  const child = spawn(pythonBin, ['-u', '-c', PTY_RUNNER_SCRIPT, effectivePkg.entry_point!, process.execPath], {
     cwd: workspaceDir,
     shell: false,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -550,7 +587,7 @@ export async function startUserBot(
   const workerHandle: ActiveWorker = {
     proc: child,
     uid,
-    versionId: activePkg.id,
+    versionId: effectivePkg.id,
     keyId: redeemed.keyId,
     startedAt: now,
     stopping: false,
@@ -559,6 +596,7 @@ export async function startUserBot(
 
   const stdoutEmitter = createStreamLineEmitter(uid, 'STDOUT');
   const stderrEmitter = createStreamLineEmitter(uid, 'STDERR');
+  let spawnErrored = false;
 
   child.on('spawn', () => {
     const pid = child.pid ?? null;
@@ -580,6 +618,7 @@ export async function startUserBot(
   });
 
   child.on('error', (err) => {
+    spawnErrored = true;
     stdoutEmitter.flushAll();
     stderrEmitter.flushAll();
     activeWorkers.delete(uid);
@@ -600,7 +639,11 @@ export async function startUserBot(
     const row = db.prepare('SELECT status FROM bot_processes WHERE uid = ?').get(uid) as
       | { status: string }
       | undefined;
-    const nextStatus = row?.status === 'EXPIRED' ? 'EXPIRED' : 'STOPPED';
+    const nextStatus = spawnErrored
+      ? 'ERROR'
+      : row?.status === 'EXPIRED'
+      ? 'EXPIRED'
+      : 'STOPPED';
 
     db.prepare(
       'UPDATE bot_processes SET pid = NULL, status = ?, stopped_at = ?, last_exit_code = ?, updated_at = ? WHERE uid = ?'
@@ -610,13 +653,13 @@ export async function startUserBot(
       appendExecutionLog(uid, 'SYSTEM', 'Worker process terminated due to key expiration.');
     } else if (wasManualStop) {
       appendExecutionLog(uid, 'SYSTEM', `Worker process stopped cleanly (signal: ${signal ?? 'SIGTERM'}, exit: ${code ?? 0}).`);
-    } else {
+    } else if (!spawnErrored) {
       appendExecutionLog(uid, 'SYSTEM', `Worker process exited (code: ${code ?? 'null'}, signal: ${signal ?? 'none'}).`);
     }
     pushSnapshot(uid);
   });
 
-  writeAuditLog('USER', uid, 'BOT_START', activePkg.id, `Started worker with key ${redeemed.keyCode}`);
+  writeAuditLog('USER', uid, 'BOT_START', effectivePkg.id, `Started worker with key ${redeemed.keyCode}`);
   return getUserRuntimeSnapshot(uid);
 }
 

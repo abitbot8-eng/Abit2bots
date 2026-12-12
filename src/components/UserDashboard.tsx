@@ -17,6 +17,7 @@ import {
   SendHorizontal,
   X,
 } from 'lucide-react';
+import { auth } from '../firebase';
 import type { AppUser, LogEntry, UserRuntimeSnapshot } from '../types';
 import { AccessKeyModal } from './AccessKeyModal';
 
@@ -178,20 +179,53 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const terminalEndRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
+  const getFreshToken = async (forceRefresh = false): Promise<string> => {
+    if (auth.currentUser) {
+      return auth.currentUser.getIdToken(forceRefresh);
+    }
+    return user.getToken();
+  };
+
+  const authorizedFetch = async (url: string, init: RequestInit = {}): Promise<Response> => {
+    const token = await getFreshToken(false);
+    const buildHeaders = (tok: string) => ({
+      ...(init.headers || {}),
+      Authorization: `Bearer ${tok}`,
+    });
+
+    let res = await fetch(url, {
+      ...init,
+      credentials: 'include',
+      headers: buildHeaders(token),
+    });
+
+    if (res.status === 401 && auth.currentUser) {
+      const refreshed = await getFreshToken(true);
+      res = await fetch(url, {
+        ...init,
+        credentials: 'include',
+        headers: buildHeaders(refreshed),
+      });
+    }
+
+    if (res.status === 401) {
+      void onLogout();
+    }
+    return res;
+  };
+
   const fetchInitialStatus = async () => {
     try {
-      const idToken = await user.getToken();
-      const res = await fetch('/api/bot/status', {
-        credentials: 'include',
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
+      const res = await authorizedFetch('/api/bot/status');
       if (!res.ok) {
+        if (res.status === 401) return;
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || 'Failed to load bot status');
       }
       const data = (await res.json()) as { state: UserRuntimeSnapshot; logs: LogEntry[] };
       setSnapshot(data.state);
       setLogs(data.logs || []);
+      setFeedback((prev) => (prev?.type === 'error' ? null : prev));
       if (data.state.accessKey?.expiresAt && data.state.accessKey.status === 'ACTIVE') {
         const rem = Math.max(0, Math.floor((data.state.accessKey.expiresAt - Date.now()) / 1000));
         setRemainingSeconds(rem);
@@ -219,7 +253,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
     const connectWs = async () => {
       try {
-        const idToken = await user.getToken();
+        const idToken = await getFreshToken(false);
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const ws = new WebSocket(`${protocol}//${window.location.host}/ws?token=${encodeURIComponent(idToken)}`);
         wsRef.current = ws;
@@ -325,20 +359,17 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     setActionBusy('START');
     setFeedback(null);
     try {
-      const idToken = await user.getToken();
-      const res = await fetch('/api/bot/start', {
+      const res = await authorizedFetch('/api/bot/start', {
         method: 'POST',
-        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
-          Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify(keyCode ? { keyCode } : {}),
       });
       const data = await res.json();
       if (!res.ok) {
-        if (!keyCode) {
+        if (!keyCode && res.status !== 401) {
           setIsKeyModalOpen(true);
         }
         throw new Error(data.error || 'Failed to start bot');
@@ -373,14 +404,11 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     setHistoryIdx(-1);
 
     try {
-      const idToken = await user.getToken();
-      const res = await fetch('/api/bot/console', {
+      const res = await authorizedFetch('/api/bot/console', {
         method: 'POST',
-        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
-          Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({ command: cmd }),
       });
@@ -406,13 +434,10 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     setActionBusy('STOP');
     setFeedback(null);
     try {
-      const idToken = await user.getToken();
-      const res = await fetch('/api/bot/stop', {
+      const res = await authorizedFetch('/api/bot/stop', {
         method: 'POST',
-        credentials: 'include',
         headers: {
           'X-Requested-With': 'XMLHttpRequest',
-          Authorization: `Bearer ${idToken}`,
         },
       });
       const data = await res.json();
@@ -432,13 +457,10 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     setActionBusy('RESTART');
     setFeedback(null);
     try {
-      const idToken = await user.getToken();
-      const res = await fetch('/api/bot/restart', {
+      const res = await authorizedFetch('/api/bot/restart', {
         method: 'POST',
-        credentials: 'include',
         headers: {
           'X-Requested-With': 'XMLHttpRequest',
-          Authorization: `Bearer ${idToken}`,
         },
       });
       const data = await res.json();
@@ -455,13 +477,10 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   };
 
   const handleClearLogs = async () => {
-    const idToken = await user.getToken();
-    await fetch('/api/bot/clear-logs', {
+    await authorizedFetch('/api/bot/clear-logs', {
       method: 'POST',
-      credentials: 'include',
       headers: {
         'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${idToken}`,
       },
     });
     setLogs([]);

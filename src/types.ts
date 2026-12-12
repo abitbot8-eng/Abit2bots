@@ -137,7 +137,14 @@ declare global {
       requestOverlayPermission: () => void;
       minimizeToWheel: () => void;
       hideWheelOverlay: () => void;
+      startGoogleSignIn?: (target: 'user' | 'admin') => void;
     };
+    __abitApkGoogleAuth?: (
+      accessToken: string,
+      idToken: string,
+      target: string,
+      errorMessage: string
+    ) => void;
   }
 }
 

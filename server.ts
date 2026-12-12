@@ -45,6 +45,7 @@ import {
   stopUserBot,
   stopWorkersForPackage,
 } from './server/worker.ts';
+import { ensurePythonRuntime } from './server/pythonRuntime.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const UPLOAD_TMP_DIR = path.resolve(process.cwd(), 'data', 'uploads_tmp');
@@ -57,6 +58,9 @@ initDatabase();
 initializeAdminFromEnv();
 recoverProcessesOnBoot();
 startExpirationScheduler();
+void ensurePythonRuntime().catch((err) => {
+  console.warn('[ABIT] Background Python runtime warmup skipped:', err instanceof Error ? err.message : err);
+});
 
 const app = express();
 app.set('trust proxy', 1);
