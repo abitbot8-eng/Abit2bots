@@ -67,6 +67,7 @@
             android:layout_height="4dp"
             android:layout_marginTop="22dp"
             android:indeterminate="true"
-            android:indeterminateTint="#22D3EE" />
+            android:indeterminateTint="#22D3EE"
+            android:indeterminateTintMode="src_in" />
     </LinearLayout>
 </FrameLayout>
