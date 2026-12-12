@@ -3,7 +3,10 @@ plugins {
 }
 
 val appUrl = (System.getenv("ABIT_APP_URL")?.takeIf { it.isNotBlank() }
-    ?: "https://ais-pre-dpdjifq7bo2yxegecxnxp4-319115758666.asia-southeast1.run.app")
+    ?: "https://abit-bots.ai.studio")
+
+val devUrl = (System.getenv("ABIT_DEV_URL")?.takeIf { it.isNotBlank() }
+    ?: "https://ais-dev-dpdjifq7bo2yxegecxnxp4-319115758666.asia-southeast1.run.app")
 
 android {
     namespace = "com.abitffyt.guildbots"
@@ -13,9 +16,10 @@ android {
         applicationId = "com.abitffyt.guildbots"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.1.0"
+        versionCode = 3
+        versionName = "2.2.0"
         buildConfigField("String", "APP_URL", "\"$appUrl\"")
+        buildConfigField("String", "DEV_URL", "\"$devUrl\"")
     }
 
     buildTypes {

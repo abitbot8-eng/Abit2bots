@@ -6,6 +6,7 @@ import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Outline;
 import android.net.Uri;
 import android.os.Build;
@@ -15,6 +16,7 @@ import android.os.Looper;
 import android.os.Message;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.text.InputType;
 import android.view.View;
 import android.view.ViewOutlineProvider;
 import android.view.Window;
@@ -27,18 +29,22 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
@@ -47,10 +53,20 @@ public class MainActivity extends AppCompatActivity {
 
     private static final String PREFS_NAME = "abit_guild_prefs";
     private static final String KEY_PROMPTED_PERMS = "prompted_perms_v1";
+    private static final String KEY_SERVER_URL = "custom_server_url_v1";
     private static final String MOBILE_CHROME_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
     private WebView mainWebView;
+    private LinearLayout errorOverlay;
+    private TextView errorTitleText;
+    private TextView errorMessageText;
+    private TextView errorUrlText;
+    private ProgressBar errorProgress;
+    private TextView btnRetryConnection;
+    private TextView btnSwitchServer;
+    private TextView btnCustomUrl;
+
     private LinearLayout splashOverlay;
     private FrameLayout splashLogoCard;
     private ImageView splashLogoImage;
@@ -61,7 +77,9 @@ public class MainActivity extends AppCompatActivity {
     private boolean minSplashElapsed = false;
     private boolean pageFinishedLoaded = false;
     private boolean splashDismissed = false;
+    private boolean mainFrameFailedThisLoad = false;
     private int mainFrameRetryCount = 0;
+    private String currentTargetUrl = BuildConfig.APP_URL;
 
     private Dialog oauthPopupDialog;
     private ValueCallback<Uri[]> filePathCallback;
@@ -95,17 +113,35 @@ public class MainActivity extends AppCompatActivity {
         setContentView(R.layout.activity_main);
 
         mainWebView = findViewById(R.id.mainWebView);
+        errorOverlay = findViewById(R.id.errorOverlay);
+        errorTitleText = findViewById(R.id.errorTitleText);
+        errorMessageText = findViewById(R.id.errorMessageText);
+        errorUrlText = findViewById(R.id.errorUrlText);
+        errorProgress = findViewById(R.id.errorProgress);
+        btnRetryConnection = findViewById(R.id.btnRetryConnection);
+        btnSwitchServer = findViewById(R.id.btnSwitchServer);
+        btnCustomUrl = findViewById(R.id.btnCustomUrl);
+
         splashOverlay = findViewById(R.id.splashOverlay);
         splashLogoCard = findViewById(R.id.splashLogoCard);
         splashLogoImage = findViewById(R.id.splashLogoImage);
         splashTitleText = findViewById(R.id.splashTitleText);
         splashSubtitleText = findViewById(R.id.splashSubtitleText);
 
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String savedUrl = prefs.getString(KEY_SERVER_URL, "");
+        if (savedUrl != null && (savedUrl.startsWith("https://") || savedUrl.startsWith("http://"))) {
+            currentTargetUrl = savedUrl;
+        } else {
+            currentTargetUrl = BuildConfig.APP_URL;
+        }
+
+        setupErrorOverlayControls();
         startNative3DSplashAnimation();
 
         configureWebView(mainWebView, false);
         mainWebView.addJavascriptInterface(new AbitAndroidBridge(), "AbitAndroidBridge");
-        mainWebView.loadUrl(BuildConfig.APP_URL);
+        loadTargetUrl(currentTargetUrl);
 
         requestInitialPermissionsOnce();
         startBackgroundKeepAliveService();
@@ -118,7 +154,7 @@ public class MainActivity extends AppCompatActivity {
                     oauthPopupDialog = null;
                     return;
                 }
-                if (mainWebView.canGoBack()) {
+                if (errorOverlay != null && errorOverlay.getVisibility() != View.VISIBLE && mainWebView.canGoBack()) {
                     mainWebView.goBack();
                     return;
                 }
@@ -129,6 +165,129 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         });
+    }
+
+    private void setupErrorOverlayControls() {
+        if (btnRetryConnection != null) {
+            btnRetryConnection.setOnClickListener(v -> {
+                if (errorProgress != null) {
+                    errorProgress.setVisibility(View.VISIBLE);
+                }
+                if (errorTitleText != null) {
+                    errorTitleText.setText("Connecting to Server...");
+                }
+                loadTargetUrl(currentTargetUrl);
+            });
+        }
+
+        if (btnSwitchServer != null) {
+            btnSwitchServer.setOnClickListener(v -> {
+                String nextUrl = BuildConfig.DEV_URL.equals(currentTargetUrl)
+                        ? BuildConfig.APP_URL
+                        : BuildConfig.DEV_URL;
+                saveSelectedServerUrl(nextUrl);
+                if (errorProgress != null) {
+                    errorProgress.setVisibility(View.VISIBLE);
+                }
+                if (errorTitleText != null) {
+                    errorTitleText.setText("Switching Server...");
+                }
+                loadTargetUrl(nextUrl);
+            });
+        }
+
+        if (btnCustomUrl != null) {
+            btnCustomUrl.setOnClickListener(v -> showCustomServerDialog());
+        }
+    }
+
+    private void saveSelectedServerUrl(String url) {
+        currentTargetUrl = url;
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (BuildConfig.APP_URL.equals(url)) {
+            prefs.edit().remove(KEY_SERVER_URL).apply();
+        } else {
+            prefs.edit().putString(KEY_SERVER_URL, url).apply();
+        }
+    }
+
+    private void loadTargetUrl(String url) {
+        currentTargetUrl = url;
+        mainFrameRetryCount = 0;
+        mainFrameFailedThisLoad = false;
+        updateServerLabels();
+        if (mainWebView != null) {
+            mainWebView.loadUrl(url);
+        }
+    }
+
+    private void updateServerLabels() {
+        if (errorUrlText != null) {
+            errorUrlText.setText(currentTargetUrl);
+        }
+        if (btnSwitchServer != null) {
+            if (BuildConfig.DEV_URL.equals(currentTargetUrl)) {
+                btnSwitchServer.setText("Switch to Live Published Server");
+            } else {
+                btnSwitchServer.setText("Switch to Dev Server (Owner Test)");
+            }
+        }
+    }
+
+    private void showErrorOverlay(String title, String message) {
+        mainFrameFailedThisLoad = true;
+        if (mainWebView != null) {
+            mainWebView.setVisibility(View.INVISIBLE);
+        }
+        if (errorProgress != null) {
+            errorProgress.setVisibility(View.GONE);
+        }
+        if (errorTitleText != null) {
+            errorTitleText.setText(title);
+        }
+        if (errorMessageText != null) {
+            errorMessageText.setText(message);
+        }
+        updateServerLabels();
+        if (errorOverlay != null) {
+            errorOverlay.setVisibility(View.VISIBLE);
+        }
+        dismissSplashNow();
+    }
+
+    private void showCustomServerDialog() {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        input.setText(currentTargetUrl);
+        input.setSelection(input.getText().length());
+        int pad = Math.round(18f * getResources().getDisplayMetrics().density);
+        input.setPadding(pad, pad, pad, pad);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Server URL")
+                .setMessage("Enter your published AI Studio or server URL:")
+                .setView(input)
+                .setPositiveButton("Connect", (dialog, which) -> {
+                    String entered = input.getText().toString().trim();
+                    if (!entered.startsWith("https://") && !entered.startsWith("http://")) {
+                        Toast.makeText(this, "URL must start with https:// or http://", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    saveSelectedServerUrl(entered);
+                    if (errorProgress != null) {
+                        errorProgress.setVisibility(View.VISIBLE);
+                    }
+                    loadTargetUrl(entered);
+                })
+                .setNeutralButton("Reset Default", (dialog, which) -> {
+                    saveSelectedServerUrl(BuildConfig.APP_URL);
+                    if (errorProgress != null) {
+                        errorProgress.setVisibility(View.VISIBLE);
+                    }
+                    loadTargetUrl(BuildConfig.APP_URL);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void startNative3DSplashAnimation() {
@@ -247,6 +406,14 @@ public class MainActivity extends AppCompatActivity {
 
         wv.setWebViewClient(new WebViewClient() {
             @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                if (!isPopup) {
+                    mainFrameFailedThisLoad = false;
+                }
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
@@ -267,22 +434,70 @@ public class MainActivity extends AppCompatActivity {
                 super.onPageFinished(view, url);
                 CookieManager.getInstance().flush();
                 if (!isPopup) {
+                    if (mainFrameFailedThisLoad) {
+                        dismissSplashNow();
+                        return;
+                    }
                     mainFrameRetryCount = 0;
+                    if (errorProgress != null) {
+                        errorProgress.setVisibility(View.GONE);
+                    }
+                    if (errorOverlay != null) {
+                        errorOverlay.setVisibility(View.GONE);
+                    }
+                    if (mainWebView != null) {
+                        mainWebView.setVisibility(View.VISIBLE);
+                    }
                     pageFinishedLoaded = true;
                     maybeDismissSplash();
                 }
             }
 
             @Override
+            public void onReceivedHttpError(
+                    WebView view,
+                    WebResourceRequest request,
+                    WebResourceResponse errorResponse) {
+                super.onReceivedHttpError(view, request, errorResponse);
+                if (!isPopup && request != null && request.isForMainFrame() && errorResponse != null) {
+                    int statusCode = errorResponse.getStatusCode();
+                    if (statusCode >= 400) {
+                        if (statusCode == 404 && BuildConfig.APP_URL.equals(currentTargetUrl)) {
+                            showErrorOverlay(
+                                    "Live App Not Published Yet (HTTP 404)",
+                                    "Publish/Deploy your app in AI Studio to activate the live URL, or tap 'Switch to Dev Server' below to sign in and test."
+                            );
+                        } else {
+                            showErrorOverlay(
+                                    "Server Returned HTTP " + statusCode,
+                                    "The server could not serve this page right now. Tap Retry, switch servers, or set a custom URL."
+                            );
+                        }
+                    }
+                }
+            }
+
+            @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
-                if (!isPopup && request != null && request.isForMainFrame() && mainFrameRetryCount < 2) {
-                    mainFrameRetryCount++;
-                    mainHandler.postDelayed(() -> {
-                        if (mainWebView != null) {
-                            mainWebView.loadUrl(BuildConfig.APP_URL);
-                        }
-                    }, 1500L);
+                if (!isPopup && request != null && request.isForMainFrame()) {
+                    mainFrameFailedThisLoad = true;
+                    if (mainFrameRetryCount < 1) {
+                        mainFrameRetryCount++;
+                        mainHandler.postDelayed(() -> {
+                            if (mainWebView != null) {
+                                mainWebView.loadUrl(currentTargetUrl);
+                            }
+                        }, 1200L);
+                    } else {
+                        String desc = (error != null && error.getDescription() != null)
+                                ? error.getDescription().toString()
+                                : "Network connection failed.";
+                        showErrorOverlay(
+                                "Connection Failed",
+                                "Could not reach the server (" + desc + "). Check internet or try another server."
+                        );
+                    }
                 }
             }
         });
