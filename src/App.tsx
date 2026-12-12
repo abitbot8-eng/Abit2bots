@@ -7,9 +7,13 @@ import { useEffect, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
   auth,
+  clearPersistentSessionToken,
+  exchangeFirebaseForPersistentSession,
   extractFirebaseEmail,
   getRedirectResult,
   GoogleAuthProvider,
+  readPersistentSessionToken,
+  savePersistentSessionToken,
   signInWithCredential,
   signOut,
   syncUserProfileToFirestore,
@@ -83,7 +87,7 @@ export default function App() {
 
     let active = true;
 
-    window.__abitApkGoogleAuth = async (accessToken, idToken, target, errorMessage) => {
+    window.__abitApkGoogleAuth = async (accessToken, idToken, target, errorMessage, sessionToken) => {
       if (!active) return;
       if (errorMessage) {
         if (errorMessage !== 'Cancelled') {
@@ -91,36 +95,76 @@ export default function App() {
         }
         return;
       }
-      if (!accessToken && !idToken) {
-        setAuthRedirectError('Google credential was empty. Please try again.');
-        return;
+
+      if (sessionToken) {
+        savePersistentSessionToken(sessionToken);
       }
-      try {
-        const cred = GoogleAuthProvider.credential(idToken || null, accessToken || null);
-        const result = await signInWithCredential(auth, cred);
-        if (!active) return;
-        if (result.user) {
-          setUser(toAppUserFromFirebase(result.user));
-          setAuthRedirectError(null);
-          if (target === 'admin') {
-            sessionStorage.removeItem('abit_admin_logged_out');
-            navigateView('admin');
+
+      if (accessToken || idToken) {
+        try {
+          const cred = GoogleAuthProvider.credential(idToken || null, accessToken || null);
+          const result = await signInWithCredential(auth, cred);
+          if (!active) return;
+          if (result.user) {
+            await exchangeFirebaseForPersistentSession(result.user);
+            setUser(toAppUserFromFirebase(result.user));
+            setAuthRedirectError(null);
+            if (target === 'admin') {
+              sessionStorage.removeItem('abit_admin_logged_out');
+              navigateView('admin');
+            }
+            return;
           }
-        }
-      } catch (err) {
-        if (active) {
-          setAuthRedirectError(
-            err instanceof Error ? err.message : 'Failed to complete Google sign-in.'
-          );
+        } catch {
+          // Fall through to persistent sessionToken restore if Firebase WebView credential fails
         }
       }
+
+      if (sessionToken) {
+        try {
+          const res = await fetch('/api/auth/session', {
+            credentials: 'include',
+            headers: { Authorization: `Bearer ${sessionToken}` },
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (active && data.authenticated && data.user) {
+              setUser({
+                uid: data.user.uid,
+                email: data.user.email,
+                displayName: data.user.displayName,
+                photoURL: data.user.photoURL,
+                provider: 'google',
+                getToken: async () => readPersistentSessionToken() || sessionToken,
+              });
+              setAuthRedirectError(null);
+              if (target === 'admin') {
+                sessionStorage.removeItem('abit_admin_logged_out');
+                navigateView('admin');
+              }
+              return;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      setAuthRedirectError('Google sign-in could not be verified. Please try again.');
     };
+
+    if (window.__abitPendingApkAuth) {
+      const pending = window.__abitPendingApkAuth;
+      delete window.__abitPendingApkAuth;
+      void window.__abitApkGoogleAuth(...pending);
+    }
 
     const bootstrapSession = async () => {
       try {
         await auth.authStateReady().catch(() => null);
         const redirectRes = await getRedirectResult(auth);
         if (active && redirectRes?.user) {
+          await exchangeFirebaseForPersistentSession(redirectRes.user);
           setUser(toAppUserFromFirebase(redirectRes.user));
           setAuthRedirectError(null);
         }
@@ -131,20 +175,27 @@ export default function App() {
         }
       }
 
-      if (!auth.currentUser) {
+      if (auth.currentUser) {
+        void exchangeFirebaseForPersistentSession(auth.currentUser);
+      } else {
         try {
-          const res = await fetch('/api/auth/session', { credentials: 'include' });
+          const savedToken = readPersistentSessionToken();
+          const res = await fetch('/api/auth/session', {
+            credentials: 'include',
+            headers: savedToken ? { Authorization: `Bearer ${savedToken}` } : undefined,
+          });
           if (res.ok) {
             const data = await res.json();
             if (active && data.authenticated && data.user && data.token) {
               const restoredToken: string = data.token;
+              savePersistentSessionToken(restoredToken);
               setUser({
                 uid: data.user.uid,
                 email: data.user.email,
                 displayName: data.user.displayName,
                 photoURL: data.user.photoURL,
                 provider: data.user.provider === 'google' ? 'google' : 'password',
-                getToken: async () => restoredToken,
+                getToken: async () => readPersistentSessionToken() || restoredToken,
               });
             }
           }
@@ -160,6 +211,7 @@ export default function App() {
       if (fbUser) {
         setUser(toAppUserFromFirebase(fbUser));
         setAuthReady(true);
+        void exchangeFirebaseForPersistentSession(fbUser);
         void testConnection();
         void syncUserProfileToFirestore(fbUser).catch((err) => {
           console.error('Profile sync warning:', err);
@@ -177,6 +229,7 @@ export default function App() {
   }, [isApkGoogleAuthMode]);
 
   const handleLogout = async () => {
+    clearPersistentSessionToken();
     try {
       await signOut(auth);
     } catch {

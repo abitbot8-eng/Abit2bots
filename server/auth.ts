@@ -50,8 +50,8 @@ function resolveSessionSecret(): string {
 
 const SESSION_SECRET = resolveSessionSecret();
 
-const ADMIN_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const USER_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const ADMIN_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+const USER_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 export const USER_COOKIE_NAME = 'abit_user_session';
 export const ADMIN_COOKIE_NAME = 'abit_admin_session';
 

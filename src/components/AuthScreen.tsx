@@ -14,6 +14,7 @@ import type { User as FirebaseUser } from 'firebase/auth';
 import {
   auth,
   googleProvider,
+  savePersistentSessionToken,
   signInWithPopup,
   signInWithRedirect,
 } from '../firebase';
@@ -165,6 +166,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Login failed');
         const token: string = data.token;
+        savePersistentSessionToken(token);
         onEmailAuthSuccess({
           uid: data.user.uid,
           email: data.user.email,
@@ -193,6 +195,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Registration failed');
         const token: string = data.token;
+        savePersistentSessionToken(token);
         onEmailAuthSuccess({
           uid: data.user.uid,
           email: data.user.email,

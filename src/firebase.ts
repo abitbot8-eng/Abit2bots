@@ -191,6 +191,77 @@ export async function syncUserProfileToFirestore(user: User): Promise<void> {
   }
 }
 
+const PERSISTENT_TOKEN_KEY = 'abit_persistent_user_token';
+
+export function savePersistentSessionToken(token: string): void {
+  if (!token) return;
+  try {
+    localStorage.setItem(PERSISTENT_TOKEN_KEY, token);
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    window.AbitAndroidBridge?.saveSessionToken?.(token);
+  } catch {
+    // ignore bridge errors
+  }
+}
+
+export function readPersistentSessionToken(): string | null {
+  try {
+    const nativeTok = window.AbitAndroidBridge?.getSessionToken?.();
+    if (nativeTok && nativeTok.trim()) {
+      return nativeTok.trim();
+    }
+  } catch {
+    // ignore bridge errors
+  }
+  try {
+    const localTok = localStorage.getItem(PERSISTENT_TOKEN_KEY);
+    return localTok && localTok.trim() ? localTok.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPersistentSessionToken(): void {
+  try {
+    localStorage.removeItem(PERSISTENT_TOKEN_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    window.AbitAndroidBridge?.clearSessionToken?.();
+  } catch {
+    // ignore
+  }
+}
+
+export async function exchangeFirebaseForPersistentSession(user: User): Promise<string | null> {
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch('/api/auth/google-session', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ idToken }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { token?: string };
+    if (data.token) {
+      savePersistentSessionToken(data.token);
+      return data.token;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export {
   GoogleAuthProvider,
   signInWithCredential,

@@ -16,10 +16,13 @@ import {
   LogOut,
   SendHorizontal,
   X,
+  Minus,
+  GripVertical,
 } from 'lucide-react';
-import { auth } from '../firebase';
+import { auth, exchangeFirebaseForPersistentSession, readPersistentSessionToken } from '../firebase';
 import type { AppUser, LogEntry, UserRuntimeSnapshot } from '../types';
 import { AccessKeyModal } from './AccessKeyModal';
+import { CyberOrbCanvas } from './CyberOrbCanvas';
 
 const SpinWheelArt: React.FC<{ size?: 'sm' | 'lg' }> = ({ size = 'sm' }) => {
   const dimClass = size === 'lg' ? 'w-16 h-16' : 'w-4 h-4';
@@ -173,16 +176,24 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const [cmdHistory, setCmdHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const [isWheelMinimized, setIsWheelMinimized] = useState(false);
+  const [floatingOrbOnly, setFloatingOrbOnly] = useState(false);
   const [wheelCorner, setWheelCorner] = useState<'br' | 'bl' | 'tr' | 'tl'>('br');
   const [pendingWarningAction, setPendingWarningAction] = useState<'STOP' | 'RESTART' | null>(null);
+  const [orbPulse, setOrbPulse] = useState(0);
 
   const terminalEndRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
   const getFreshToken = async (forceRefresh = false): Promise<string> => {
     if (auth.currentUser) {
-      return auth.currentUser.getIdToken(forceRefresh);
+      try {
+        return await auth.currentUser.getIdToken(forceRefresh);
+      } catch {
+        // fall back to persistent device token
+      }
     }
+    const saved = readPersistentSessionToken();
+    if (saved) return saved;
     return user.getToken();
   };
 
@@ -200,12 +211,37 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     });
 
     if (res.status === 401 && auth.currentUser) {
-      const refreshed = await getFreshToken(true);
-      res = await fetch(url, {
-        ...init,
-        credentials: 'include',
-        headers: buildHeaders(refreshed),
-      });
+      try {
+        const refreshed = await auth.currentUser.getIdToken(true);
+        res = await fetch(url, {
+          ...init,
+          credentials: 'include',
+          headers: buildHeaders(refreshed),
+        });
+      } catch {
+        // try exchanging for fresh durable session token
+      }
+      if (res.status === 401 && auth.currentUser) {
+        const exchanged = await exchangeFirebaseForPersistentSession(auth.currentUser);
+        if (exchanged) {
+          res = await fetch(url, {
+            ...init,
+            credentials: 'include',
+            headers: buildHeaders(exchanged),
+          });
+        }
+      }
+    }
+
+    if (res.status === 401) {
+      const saved = readPersistentSessionToken();
+      if (saved && saved !== token) {
+        res = await fetch(url, {
+          ...init,
+          credentials: 'include',
+          headers: buildHeaders(saved),
+        });
+      }
     }
 
     if (res.status === 401) {
@@ -270,6 +306,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             if (msg.type === 'history') {
               setLogs(msg.logs || []);
             } else if (msg.type === 'log') {
+              setOrbPulse((n) => n + 1);
               setLogs((prev) => {
                 if (prev.some((l) => l.id === msg.entry.id)) return prev;
                 return [...prev.slice(-499), msg.entry];
@@ -358,6 +395,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const handleStartWithKey = async (keyCode?: string) => {
     setActionBusy('START');
     setFeedback(null);
+    setOrbPulse((n) => n + 1);
     try {
       const res = await authorizedFetch('/api/bot/start', {
         method: 'POST',
@@ -400,6 +438,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
     setSendingCmd(true);
     setConsoleInput('');
+    setOrbPulse((n) => n + 1);
     setCmdHistory((prev) => [cmd, ...prev.filter((c) => c !== cmd).slice(0, 29)]);
     setHistoryIdx(-1);
 
@@ -543,43 +582,174 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       );
     };
 
-    return (
-      <div className="relative h-[100dvh] w-full overflow-hidden bg-[#03050c] flex items-center justify-center p-6">
-        <div className={`fixed ${cornerClass} z-50 flex flex-col items-center gap-1.5 select-none`}>
-          <div className="relative group">
-            <button
-              type="button"
-              onClick={() => setIsWheelMinimized(false)}
-              title="Tap to reopen ABIT FFYT Console"
-              className="relative w-20 h-20 rounded-full p-1 rgb-border-animated rgb-glow-cyan flex items-center justify-center active:scale-95 transition-transform"
-            >
-              <div className="w-full h-full rounded-full bg-[#060914] flex flex-col items-center justify-center relative overflow-hidden">
-                <SpinWheelArt size="lg" />
-                <span className="absolute inset-0 flex items-center justify-center text-[8px] font-display font-extrabold tracking-tight text-white bg-black/55 rounded-full w-9 h-9 m-auto border border-cyan-400/60 leading-tight text-center">
-                  ABIT
-                  <br />
-                  BOTS
-                </span>
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsWheelMinimized(false)}
-              aria-label="Cut Floating Wheel"
-              title="Cut / Close Floating Wheel"
-              className="absolute -top-1 -right-1 w-6 h-6 rounded-full bg-red-600 border border-red-300 text-white flex items-center justify-center shadow-lg hover:bg-red-500"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+    const isRunningOrStarting = botStatus === 'RUNNING' || botStatus === 'STARTING';
+    const floatingStatusLabel =
+      botStatus === 'RUNNING'
+        ? 'Running'
+        : botStatus === 'STARTING'
+        ? 'Starting'
+        : 'Ready';
+
+    if (floatingOrbOnly) {
+      return (
+        <div className="relative h-[100dvh] w-full overflow-hidden bg-[#03050c] flex items-center justify-center p-6">
+          <div className={`fixed ${cornerClass} z-50 flex flex-col items-center gap-1.5 select-none`}>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setFloatingOrbOnly(false)}
+                title="Expand ABIT BOSS Floating Console"
+                className="relative w-16 h-16 rounded-full p-1 rgb-border-animated rgb-glow-cyan flex items-center justify-center active:scale-95 transition-transform"
+              >
+                <div className="w-full h-full rounded-full bg-[#060914] flex flex-col items-center justify-center relative overflow-hidden">
+                  <SpinWheelArt size="lg" />
+                  <span className="absolute inset-0 flex items-center justify-center text-[8px] font-display font-extrabold tracking-tight text-white bg-black/60 rounded-full w-9 h-9 m-auto border border-cyan-400/60 leading-tight text-center">
+                    ABIT
+                  </span>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingOrbOnly(false);
+                  setIsWheelMinimized(false);
+                }}
+                aria-label="Close Floating Overlay"
+                className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-red-600 border border-red-300 text-white flex items-center justify-center shadow-lg hover:bg-red-500"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={cycleCorner}
-            className="text-[10px] font-mono text-cyan-300/80 hover:text-cyan-200"
-          >
-            Move Corner
-          </button>
         </div>
+      );
+    }
+
+    return (
+      <div className="relative h-[100dvh] w-full overflow-hidden bg-[#03050c] flex items-center justify-center p-4">
+        <div
+          className={`fixed ${cornerClass} z-50 w-[345px] max-w-[94vw] rounded-2xl bg-[#0d1726]/95 border border-slate-700/80 shadow-[0_18px_45px_rgba(0,0,0,0.75)] backdrop-blur-md overflow-hidden flex flex-col`}
+        >
+          {/* Floating Window Header matching reference overlay */}
+          <div className="px-3 py-2.5 bg-[#121f33] border-b border-slate-700/70 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={cycleCorner}
+              title="Move floating window corner"
+              className="flex items-center gap-1.5 min-w-0 text-left hover:opacity-90"
+            >
+              <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span
+                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                  isRunningOrStarting ? 'bg-emerald-400' : 'bg-cyan-400'
+                }`}
+              />
+              <span className="text-xs font-display font-semibold text-white truncate">
+                ABIT BOSS · {floatingStatusLabel}
+              </span>
+            </button>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (isRunningOrStarting) {
+                    setPendingWarningAction('STOP');
+                  } else {
+                    handleStartButtonClick();
+                  }
+                }}
+                className={`h-7 px-3 rounded-full text-[11px] font-bold tracking-wide transition-colors ${
+                  isRunningOrStarting
+                    ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                    : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                }`}
+              >
+                {isRunningOrStarting ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setFloatingOrbOnly(true)}
+                aria-label="Minimize floating console"
+                title="Minimize to bubble"
+                className="w-7 h-7 rounded-full bg-slate-800 border border-slate-600/80 text-slate-200 hover:text-white flex items-center justify-center"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsWheelMinimized(false)}
+                aria-label="Return to full dashboard"
+                title="Close floating console"
+                className="w-7 h-7 rounded-full bg-slate-800 border border-slate-600/80 text-slate-200 hover:text-red-300 flex items-center justify-center"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Floating Dark Terminal Output */}
+          <div className="relative h-60 bg-[#05080f] overflow-y-auto cyber-scroll p-3 font-mono text-[11px] leading-[1.45] space-y-0.5">
+            {logs.length === 0 ? (
+              <p className="text-emerald-400">
+                Terminal Ready - <span className="text-slate-300">Tap ON or START.</span>
+              </p>
+            ) : (
+              logs.slice(-60).map((entry) => (
+                <div
+                  key={entry.id}
+                  className={
+                    entry.level === 'STDERR' || entry.level === 'ERROR'
+                      ? 'text-red-400 break-words'
+                      : entry.level === 'STDOUT'
+                      ? 'text-emerald-300 whitespace-pre-wrap break-words'
+                      : 'text-cyan-300 break-words'
+                  }
+                >
+                  {renderAnsiText(entry.message, 'text-emerald-300')}
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Floating Command Bar */}
+          <form
+            onSubmit={handleSendConsoleInput}
+            className="px-2.5 py-2 bg-[#0d1726] border-t border-slate-700/70 flex items-center gap-2"
+          >
+            <span className="font-mono text-xs font-bold text-slate-400 shrink-0">&gt;</span>
+            <input
+              type="text"
+              value={consoleInput}
+              onChange={(e) => setConsoleInput(e.target.value)}
+              placeholder="Enter command..."
+              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#05080f] border border-slate-700 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+            />
+            <button
+              type="submit"
+              disabled={!consoleInput.trim() || sendingCmd}
+              className="h-8 px-3.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs disabled:opacity-45 shrink-0"
+            >
+              Send
+            </button>
+          </form>
+        </div>
+
+        <AccessKeyModal
+          isOpen={isKeyModalOpen}
+          existingActiveKey={
+            activeKey && activeKey.status === 'ACTIVE'
+              ? {
+                  keyCode: activeKey.keyCode,
+                  durationLabel: activeKey.durationLabel,
+                  remainingSeconds,
+                }
+              : null
+          }
+          userEmail={user.email || 'user@abit.guild'}
+          onClose={() => setIsKeyModalOpen(false)}
+          onSubmitKey={handleStartWithKey}
+        />
       </div>
     );
   }
@@ -784,52 +954,59 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 </div>
               </div>
 
-              {/* Terminal Stream Body */}
-              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto cyber-scroll p-3 font-mono text-[10.5px] sm:text-[11px] leading-[1.45] space-y-0.5 bg-[radial-gradient(ellipse_at_top,rgba(6,182,212,0.10),transparent_65%)]">
-                {logs.length === 0 ? (
-                  <div className="space-y-1.5 text-slate-400">
-                    <p className="text-cyan-300">~/abit-ffyt $ ./worker --ready</p>
-                    <p className="text-emerald-400/90">
-                      [READY] Isolated Termux worker standby.
-                    </p>
-                    <p className="text-slate-400">
-                      Tap START below to launch or type help in the prompt bar.
-                    </p>
-                  </div>
-                ) : (
-                  logs.map((entry) => {
-                    if (entry.level === 'STDOUT') {
+              {/* Terminal Stream Body with 3D Morphing Cyber Orb Backdrop */}
+              <div className="relative flex-1 min-h-0 overflow-hidden bg-[#02050d]">
+                <CyberOrbCanvas botStatus={botStatus} pulseNonce={orbPulse} />
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(2,5,13,0.42)_0%,rgba(2,5,13,0.72)_78%)] pointer-events-none"
+                />
+                <div className="relative z-10 h-full w-full overflow-y-auto overflow-x-auto cyber-scroll p-3 font-mono text-[10.5px] sm:text-[11px] leading-[1.45] space-y-0.5 [text-shadow:0_1px_3px_rgba(0,0,0,0.95)]">
+                  {logs.length === 0 ? (
+                    <div className="space-y-1.5 text-slate-200">
+                      <p className="text-cyan-300 font-semibold">~/abit-ffyt $ ./worker --ready</p>
+                      <p className="text-emerald-300 font-medium">
+                        [READY] Isolated Termux worker standby.
+                      </p>
+                      <p className="text-slate-300">
+                        Tap START below to launch or type help in the prompt bar.
+                      </p>
+                    </div>
+                  ) : (
+                    logs.map((entry) => {
+                      if (entry.level === 'STDOUT') {
+                        return (
+                          <div key={entry.id} className="whitespace-pre text-emerald-200">
+                            {renderAnsiText(entry.message, 'text-emerald-200')}
+                          </div>
+                        );
+                      }
+
+                      const colorClass =
+                        entry.level === 'STDERR' || entry.level === 'ERROR'
+                          ? 'text-red-300'
+                          : entry.level === 'INFO'
+                          ? 'text-amber-200'
+                          : 'text-cyan-200';
+
                       return (
-                        <div key={entry.id} className="whitespace-pre text-emerald-300">
-                          {renderAnsiText(entry.message, 'text-emerald-300')}
+                        <div key={entry.id} className="flex items-start gap-1.5 break-words">
+                          <span className="text-slate-400 shrink-0">
+                            {formatLogTime(entry.createdAt)}
+                          </span>
+                          <span className="text-purple-300 shrink-0">[{entry.level}]</span>
+                          <span className={colorClass}>{entry.message}</span>
                         </div>
                       );
-                    }
+                    })
+                  )}
 
-                    const colorClass =
-                      entry.level === 'STDERR' || entry.level === 'ERROR'
-                        ? 'text-red-400'
-                        : entry.level === 'INFO'
-                        ? 'text-amber-300'
-                        : 'text-cyan-300';
-
-                    return (
-                      <div key={entry.id} className="flex items-start gap-1.5 break-words">
-                        <span className="text-slate-600 shrink-0">
-                          {formatLogTime(entry.createdAt)}
-                        </span>
-                        <span className="text-purple-400 shrink-0">[{entry.level}]</span>
-                        <span className={colorClass}>{entry.message}</span>
-                      </div>
-                    );
-                  })
-                )}
-
-                <div className="pt-1 flex items-center gap-1.5 text-cyan-400">
-                  <span>{botStatus === 'RUNNING' ? '[bot-stdin] >' : '~/abit-ffyt $'}</span>
-                  <span className="terminal-cursor" aria-hidden="true" />
+                  <div className="pt-1 flex items-center gap-1.5 text-cyan-300">
+                    <span>{botStatus === 'RUNNING' ? '[bot-stdin] >' : '~/abit-ffyt $'}</span>
+                    <span className="terminal-cursor" aria-hidden="true" />
+                  </div>
+                  <div ref={terminalEndRef} />
                 </div>
-                <div ref={terminalEndRef} />
               </div>
 
               {/* Interactive Termux Input Prompt Bar */}

@@ -7,7 +7,13 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { db, writeAuditLog } from './db.ts';
 import { extractUserCookie, verifyAdminToken, verifyAnyUserToken } from './auth.ts';
 import { ensurePythonRuntime } from './pythonRuntime.ts';
-import { getActivePackageVersion, testPackageCompatibility } from './zipManager.ts';
+import {
+  getActivePackageVersion,
+  getPackageSitePackagesDir,
+  installPythonPackagesForVersion,
+  mapPythonModuleToPyPI,
+  testPackageCompatibility,
+} from './zipManager.ts';
 
 const WORKSPACES_DIR = path.resolve(process.cwd(), 'runtime', 'workspaces');
 if (!fs.existsSync(WORKSPACES_DIR)) {
@@ -503,23 +509,22 @@ export async function startUserBot(
   const runtime = await ensurePythonRuntime();
 
   let effectivePkg = activePkg;
-  if (
-    effectivePkg.requirements_file &&
-    (!effectivePkg.venv_path || !fs.existsSync(path.join(effectivePkg.venv_path, 'bin', 'python')))
-  ) {
+  const sitePackagesDir = getPackageSitePackagesDir(effectivePkg.id);
+  const hasPreparedVenv =
+    Boolean(effectivePkg.venv_path && fs.existsSync(path.join(effectivePkg.venv_path, 'bin', 'python')));
+  const hasPreparedSitePackages = fs.existsSync(sitePackagesDir);
+
+  if (!hasPreparedVenv && !hasPreparedSitePackages) {
     try {
+      appendExecutionLog(uid, 'SYSTEM', `Preparing package dependencies for ${effectivePkg.original_filename}...`);
       effectivePkg = await testPackageCompatibility(effectivePkg.id, email);
     } catch {
-      // Fall back to base Python runtime if optional pip step fails
+      // Fall back to base runtime; runtime auto-healer will catch any missing modules
     }
   }
 
   const redeemed = validateAndRedeemKeyForUser(uid, email, providedKeyCode);
   const workspaceDir = syncUserWorkspace(uid, effectivePkg.extracted_path, effectivePkg.id);
-  const pythonBin =
-    effectivePkg.venv_path && fs.existsSync(path.join(effectivePkg.venv_path, 'bin', 'python'))
-      ? path.join(effectivePkg.venv_path, 'bin', 'python')
-      : runtime.pythonBin;
 
   const now = Date.now();
   db.prepare(
@@ -544,120 +549,192 @@ export async function startUserBot(
   );
   pushSnapshot(uid);
 
-  const pythonDir = path.dirname(pythonBin);
-  const basePath = process.env.PATH || '/usr/local/bin:/usr/bin:/bin';
-  const sanitizedEnv: NodeJS.ProcessEnv = {
-    PATH: pythonDir && pythonDir !== '.' ? `${pythonDir}:${basePath}` : basePath,
-    HOME: workspaceDir,
-    TERM: 'xterm-256color',
-    COLORTERM: 'truecolor',
-    FORCE_COLOR: '1',
-    COLUMNS: '80',
-    LINES: '30',
-    LANG: 'C.UTF-8',
-    LC_ALL: 'C.UTF-8',
-    PYTHONIOENCODING: 'utf-8',
-    PYTHONUNBUFFERED: '1',
-    ABIT_GUILD_UID: uid,
-    ABIT_PACKAGE_VERSION: effectivePkg.version_label,
-  };
+  const attemptedMissingModules = new Set<string>();
+  let autoHealAttempts = 0;
 
-  for (const key of [
-    'HTTP_PROXY',
-    'HTTPS_PROXY',
-    'NO_PROXY',
-    'http_proxy',
-    'https_proxy',
-    'no_proxy',
-    'SSL_CERT_FILE',
-    'SSL_CERT_DIR',
-    'REQUESTS_CA_BUNDLE',
-    'CURL_CA_BUNDLE',
-  ]) {
-    if (process.env[key]) sanitizedEnv[key] = process.env[key];
-  }
+  const launchWorkerAttempt = () => {
+    const freshPkg = getActivePackageVersion() ?? effectivePkg;
+    const latestSitePkg = getPackageSitePackagesDir(freshPkg.id);
+    const pythonBin =
+      freshPkg.venv_path && fs.existsSync(path.join(freshPkg.venv_path, 'bin', 'python'))
+        ? path.join(freshPkg.venv_path, 'bin', 'python')
+        : runtime.pythonBin;
 
-  const child = spawn(pythonBin, ['-u', '-c', PTY_RUNNER_SCRIPT, effectivePkg.entry_point!, process.execPath], {
-    cwd: workspaceDir,
-    shell: false,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env: sanitizedEnv,
-  });
-
-  const workerHandle: ActiveWorker = {
-    proc: child,
-    uid,
-    versionId: effectivePkg.id,
-    keyId: redeemed.keyId,
-    startedAt: now,
-    stopping: false,
-  };
-  activeWorkers.set(uid, workerHandle);
-
-  const stdoutEmitter = createStreamLineEmitter(uid, 'STDOUT');
-  const stderrEmitter = createStreamLineEmitter(uid, 'STDERR');
-  let spawnErrored = false;
-
-  child.on('spawn', () => {
-    const pid = child.pid ?? null;
-    db.prepare("UPDATE bot_processes SET pid = ?, status = 'RUNNING', updated_at = ? WHERE uid = ?").run(
-      pid,
-      Date.now(),
-      uid
-    );
-    appendExecutionLog(uid, 'SYSTEM', `Worker process confirmed RUNNING in background (PID ${pid}).`);
-    pushSnapshot(uid);
-  });
-
-  child.stdout.on('data', (chunk: Buffer) => {
-    stdoutEmitter.push(chunk);
-  });
-
-  child.stderr.on('data', (chunk: Buffer) => {
-    stderrEmitter.push(chunk);
-  });
-
-  child.on('error', (err) => {
-    spawnErrored = true;
-    stdoutEmitter.flushAll();
-    stderrEmitter.flushAll();
-    activeWorkers.delete(uid);
-    db.prepare(
-      "UPDATE bot_processes SET pid = NULL, status = 'ERROR', stopped_at = ?, updated_at = ? WHERE uid = ?"
-    ).run(Date.now(), Date.now(), uid);
-    appendExecutionLog(uid, 'ERROR', `Worker spawn error: ${err.message}`);
-    pushSnapshot(uid);
-  });
-
-  child.on('close', (code, signal) => {
-    stdoutEmitter.flushAll();
-    stderrEmitter.flushAll();
-    const handle = activeWorkers.get(uid);
-    const wasManualStop = handle?.stopping ?? false;
-    activeWorkers.delete(uid);
-
-    const row = db.prepare('SELECT status FROM bot_processes WHERE uid = ?').get(uid) as
-      | { status: string }
-      | undefined;
-    const nextStatus = spawnErrored
-      ? 'ERROR'
-      : row?.status === 'EXPIRED'
-      ? 'EXPIRED'
-      : 'STOPPED';
-
-    db.prepare(
-      'UPDATE bot_processes SET pid = NULL, status = ?, stopped_at = ?, last_exit_code = ?, updated_at = ? WHERE uid = ?'
-    ).run(nextStatus, Date.now(), code ?? null, Date.now(), uid);
-
-    if (nextStatus === 'EXPIRED') {
-      appendExecutionLog(uid, 'SYSTEM', 'Worker process terminated due to key expiration.');
-    } else if (wasManualStop) {
-      appendExecutionLog(uid, 'SYSTEM', `Worker process stopped cleanly (signal: ${signal ?? 'SIGTERM'}, exit: ${code ?? 0}).`);
-    } else if (!spawnErrored) {
-      appendExecutionLog(uid, 'SYSTEM', `Worker process exited (code: ${code ?? 'null'}, signal: ${signal ?? 'none'}).`);
+    const pythonDir = path.dirname(pythonBin);
+    const basePath = process.env.PATH || '/usr/local/bin:/usr/bin:/bin';
+    const pythonPathParts = [workspaceDir];
+    if (fs.existsSync(latestSitePkg)) {
+      pythonPathParts.unshift(latestSitePkg);
     }
-    pushSnapshot(uid);
-  });
+    if (process.env.PYTHONPATH) {
+      pythonPathParts.push(process.env.PYTHONPATH);
+    }
+
+    const sanitizedEnv: NodeJS.ProcessEnv = {
+      PATH: pythonDir && pythonDir !== '.' ? `${pythonDir}:${basePath}` : basePath,
+      HOME: workspaceDir,
+      TERM: 'xterm-256color',
+      COLORTERM: 'truecolor',
+      FORCE_COLOR: '1',
+      COLUMNS: '80',
+      LINES: '30',
+      LANG: 'C.UTF-8',
+      LC_ALL: 'C.UTF-8',
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONUNBUFFERED: '1',
+      PYTHONPATH: pythonPathParts.join(path.delimiter),
+      ABIT_GUILD_UID: uid,
+      ABIT_PACKAGE_VERSION: freshPkg.version_label,
+    };
+
+    for (const key of [
+      'HTTP_PROXY',
+      'HTTPS_PROXY',
+      'NO_PROXY',
+      'http_proxy',
+      'https_proxy',
+      'no_proxy',
+      'SSL_CERT_FILE',
+      'SSL_CERT_DIR',
+      'REQUESTS_CA_BUNDLE',
+      'CURL_CA_BUNDLE',
+    ]) {
+      if (process.env[key]) sanitizedEnv[key] = process.env[key];
+    }
+
+    const child = spawn(pythonBin, ['-u', '-c', PTY_RUNNER_SCRIPT, freshPkg.entry_point!, process.execPath], {
+      cwd: workspaceDir,
+      shell: false,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: sanitizedEnv,
+    });
+
+    const workerHandle: ActiveWorker = {
+      proc: child,
+      uid,
+      versionId: freshPkg.id,
+      keyId: redeemed.keyId,
+      startedAt: Date.now(),
+      stopping: false,
+    };
+    activeWorkers.set(uid, workerHandle);
+
+    const stdoutEmitter = createStreamLineEmitter(uid, 'STDOUT');
+    const stderrEmitter = createStreamLineEmitter(uid, 'STDERR');
+    let spawnErrored = false;
+    let recentOutput = '';
+
+    child.on('spawn', () => {
+      const pid = child.pid ?? null;
+      db.prepare("UPDATE bot_processes SET pid = ?, status = 'RUNNING', updated_at = ? WHERE uid = ?").run(
+        pid,
+        Date.now(),
+        uid
+      );
+      appendExecutionLog(uid, 'SYSTEM', `Worker process confirmed RUNNING in background (PID ${pid}).`);
+      pushSnapshot(uid);
+    });
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (recentOutput.length < 8000) recentOutput += chunk.toString('utf-8');
+      stdoutEmitter.push(chunk);
+    });
+
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (recentOutput.length < 8000) recentOutput += chunk.toString('utf-8');
+      stderrEmitter.push(chunk);
+    });
+
+    child.on('error', (err) => {
+      spawnErrored = true;
+      stdoutEmitter.flushAll();
+      stderrEmitter.flushAll();
+      activeWorkers.delete(uid);
+      db.prepare(
+        "UPDATE bot_processes SET pid = NULL, status = 'ERROR', stopped_at = ?, updated_at = ? WHERE uid = ?"
+      ).run(Date.now(), Date.now(), uid);
+      appendExecutionLog(uid, 'ERROR', `Worker spawn error: ${err.message}`);
+      pushSnapshot(uid);
+    });
+
+    child.on('close', async (code, signal) => {
+      stdoutEmitter.flushAll();
+      stderrEmitter.flushAll();
+      const handle = activeWorkers.get(uid);
+      const wasManualStop = handle?.stopping ?? false;
+      activeWorkers.delete(uid);
+
+      const row = db.prepare('SELECT status FROM bot_processes WHERE uid = ?').get(uid) as
+        | { status: string }
+        | undefined;
+
+      // Auto-heal missing Python module on startup failure
+      const missingMatch = recentOutput.match(/(?:ModuleNotFoundError|ImportError):\s*No module named ['"]?([a-zA-Z0-9_.\-]+)['"]?/);
+      const missingMod = missingMatch?.[1]?.split('.')[0];
+      if (
+        !wasManualStop &&
+        !spawnErrored &&
+        row?.status !== 'EXPIRED' &&
+        code !== 0 &&
+        missingMod &&
+        autoHealAttempts < 4 &&
+        !attemptedMissingModules.has(missingMod)
+      ) {
+        attemptedMissingModules.add(missingMod);
+        autoHealAttempts++;
+        const pypiPkg = mapPythonModuleToPyPI(missingMod);
+        appendExecutionLog(
+          uid,
+          'SYSTEM',
+          `Auto-installing missing Python package "${pypiPkg}" (${autoHealAttempts}/4) and relaunching...`
+        );
+        db.prepare("UPDATE bot_processes SET pid = NULL, status = 'STARTING', updated_at = ? WHERE uid = ?").run(
+          Date.now(),
+          uid
+        );
+        pushSnapshot(uid);
+        try {
+          const installRes = await installPythonPackagesForVersion(
+            freshPkg.id,
+            freshPkg.extracted_path,
+            [pypiPkg],
+            null
+          );
+          if (installRes.venvPath) {
+            db.prepare('UPDATE package_versions SET venv_path = ? WHERE id = ?').run(
+              installRes.venvPath,
+              freshPkg.id
+            );
+          }
+          launchWorkerAttempt();
+          return;
+        } catch {
+          // Fall through to stopped state if auto-install fails
+        }
+      }
+
+      const nextStatus = spawnErrored
+        ? 'ERROR'
+        : row?.status === 'EXPIRED'
+        ? 'EXPIRED'
+        : 'STOPPED';
+
+      db.prepare(
+        'UPDATE bot_processes SET pid = NULL, status = ?, stopped_at = ?, last_exit_code = ?, updated_at = ? WHERE uid = ?'
+      ).run(nextStatus, Date.now(), code ?? null, Date.now(), uid);
+
+      if (nextStatus === 'EXPIRED') {
+        appendExecutionLog(uid, 'SYSTEM', 'Worker process terminated due to key expiration.');
+      } else if (wasManualStop) {
+        appendExecutionLog(uid, 'SYSTEM', `Worker process stopped cleanly (signal: ${signal ?? 'SIGTERM'}, exit: ${code ?? 0}).`);
+      } else if (!spawnErrored) {
+        appendExecutionLog(uid, 'SYSTEM', `Worker process exited (code: ${code ?? 'null'}, signal: ${signal ?? 'none'}).`);
+      }
+      pushSnapshot(uid);
+    });
+  };
+
+  launchWorkerAttempt();
 
   writeAuditLog('USER', uid, 'BOT_START', effectivePkg.id, `Started worker with key ${redeemed.keyCode}`);
   return getUserRuntimeSnapshot(uid);

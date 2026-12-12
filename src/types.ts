@@ -138,13 +138,18 @@ declare global {
       minimizeToWheel: () => void;
       hideWheelOverlay: () => void;
       startGoogleSignIn?: (target: 'user' | 'admin') => void;
+      saveSessionToken?: (token: string) => void;
+      getSessionToken?: () => string;
+      clearSessionToken?: () => void;
     };
     __abitApkGoogleAuth?: (
       accessToken: string,
       idToken: string,
       target: string,
-      errorMessage: string
+      errorMessage: string,
+      sessionToken?: string
     ) => void;
+    __abitPendingApkAuth?: [string, string, string, string, string];
   }
 }
 

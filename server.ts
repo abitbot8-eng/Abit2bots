@@ -93,12 +93,16 @@ const consoleLimiter = rateLimit({
 const upload = multer({
   dest: UPLOAD_TMP_DIR,
   limits: {
-    fileSize: 50 * 1024 * 1024, // 50 MB max ZIP upload
+    fileSize: 100 * 1024 * 1024, // 100 MB max ZIP upload
     files: 1,
   },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    if (ext !== '.zip') {
+    const isZipMime =
+      file.mimetype === 'application/zip' ||
+      file.mimetype === 'application/x-zip-compressed' ||
+      file.mimetype === 'multipart/x-zip';
+    if (ext !== '.zip' && !isZipMime) {
       cb(new Error('Only .zip archives are accepted.'));
       return;
     }
@@ -246,6 +250,64 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
       provider: user.provider,
     },
   });
+});
+
+app.post('/api/auth/google-session', authLimiter, async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const bodyToken = (req.body as { idToken?: unknown })?.idToken;
+    const idToken =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : typeof bodyToken === 'string'
+        ? bodyToken.trim()
+        : '';
+
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase Google token.' });
+      return;
+    }
+
+    const fbUser = await verifyFirebaseIdToken(idToken);
+    const now = Date.now();
+
+    const existing = db
+      .prepare('SELECT uid, is_banned FROM users WHERE uid = ?')
+      .get(fbUser.uid) as { uid: string; is_banned: number } | undefined;
+
+    if (existing && existing.is_banned === 1) {
+      res.status(403).json({ error: 'Account suspended by guild administrator.' });
+      return;
+    }
+
+    if (!existing) {
+      db.prepare(
+        'INSERT INTO users (uid, email, display_name, photo_url, provider, is_banned, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)'
+      ).run(fbUser.uid, fbUser.email, fbUser.name, fbUser.picture ?? null, fbUser.provider, now, now);
+    } else {
+      db.prepare(
+        'UPDATE users SET email = ?, display_name = ?, photo_url = COALESCE(?, photo_url), last_seen_at = ? WHERE uid = ?'
+      ).run(fbUser.email, fbUser.name, fbUser.picture ?? null, now, fbUser.uid);
+    }
+
+    const persistentToken = signUserToken(fbUser.uid);
+    setUserSessionCookie(res, persistentToken);
+    writeAuditLog('USER', fbUser.uid, 'USER_GOOGLE_SESSION', fbUser.email, 'Issued persistent device session');
+
+    res.json({
+      ok: true,
+      token: persistentToken,
+      user: {
+        uid: fbUser.uid,
+        email: fbUser.email,
+        displayName: fbUser.name,
+        photoURL: fbUser.picture ?? null,
+        provider: fbUser.provider,
+      },
+    });
+  } catch (err) {
+    res.status(401).json({ error: err instanceof Error ? err.message : 'Google session exchange failed.' });
+  }
 });
 
 app.get('/api/auth/session', async (req, res) => {
@@ -993,12 +1055,10 @@ app.post(
       let version = await processUploadedZip(file.path, file.originalname, admin.username, mode, versionLabel);
       cleanupTempFile(file.path);
       if (version.validation_status === 'VALIDATED') {
-        if (version.requirements_file) {
-          try {
-            version = await testPackageCompatibility(version.id, admin.username);
-          } catch {
-            // best-effort dependency setup
-          }
+        try {
+          version = await testPackageCompatibility(version.id, admin.username);
+        } catch {
+          // best-effort dependency setup
         }
         try {
           version = activatePackageVersion(version.id, admin.username, 'ACTIVATE');

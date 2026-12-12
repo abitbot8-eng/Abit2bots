@@ -10,16 +10,17 @@ const RUNTIME_DIR = path.resolve(process.cwd(), 'runtime');
 const STORAGE_ZIPS_DIR = path.join(RUNTIME_DIR, 'zips');
 const PACKAGES_DIR = path.join(RUNTIME_DIR, 'packages');
 const VENVS_DIR = path.join(RUNTIME_DIR, 'venvs');
+const SITE_PACKAGES_DIR = path.join(RUNTIME_DIR, 'site_packages');
 const CACHE_DIR = path.join(RUNTIME_DIR, 'cache');
 
-for (const dir of [RUNTIME_DIR, STORAGE_ZIPS_DIR, PACKAGES_DIR, VENVS_DIR, CACHE_DIR]) {
+for (const dir of [RUNTIME_DIR, STORAGE_ZIPS_DIR, PACKAGES_DIR, VENVS_DIR, SITE_PACKAGES_DIR, CACHE_DIR]) {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
 }
 
-const MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024; // 200 MB
-const MAX_ENTRY_COUNT = 1200;
+const MAX_UNCOMPRESSED_BYTES = 300 * 1024 * 1024; // 300 MB
+const MAX_ENTRY_COUNT = 5000;
 const BLOCKED_EXTENSIONS = new Set([
   '.exe',
   '.dll',
@@ -32,9 +33,103 @@ const BLOCKED_EXTENSIONS = new Set([
   '.scr',
 ]);
 
-const ENTRY_CANDIDATES = ['main.py', 'bot.py', 'app.py', 'run.py', 'start.py', 'index.py'];
+const ENTRY_CANDIDATES = ['main.py', 'bot.py', 'app.py', 'run.py', 'start.py', 'index.py', 'index.js', 'main.js', 'bot.js'];
 const SAFE_PIP_LINE_REGEX =
   /^[a-zA-Z0-9._\-\[\]]+(\s*[=<>!~]=?\s*[a-zA-Z0-9._\-*+,]+(\s*,\s*[=<>!~]=?\s*[a-zA-Z0-9._\-*+,]+)*)?$/;
+
+export const PYTHON_IMPORT_TO_PYPI: Record<string, string> = {
+  Crypto: 'pycryptodome',
+  Cryptodome: 'pycryptodome',
+  PIL: 'Pillow',
+  cv2: 'opencv-python-headless',
+  yaml: 'PyYAML',
+  bs4: 'beautifulsoup4',
+  dotenv: 'python-dotenv',
+  jwt: 'PyJWT',
+  socks: 'PySocks',
+  google: 'protobuf',
+  protobuf: 'protobuf',
+  sklearn: 'scikit-learn',
+  nacl: 'PyNaCl',
+  dateutil: 'python-dateutil',
+  OpenSSL: 'pyOpenSSL',
+  magic: 'python-magic',
+  telegram: 'python-telegram-bot',
+  discord: 'discord.py',
+  aiohttp: 'aiohttp',
+  aiofiles: 'aiofiles',
+  requests: 'requests',
+  httpx: 'httpx',
+  websockets: 'websockets',
+  websocket: 'websocket-client',
+  urllib3: 'urllib3',
+  colorama: 'colorama',
+  termcolor: 'termcolor',
+  psutil: 'psutil',
+  tabulate: 'tabulate',
+  rich: 'rich',
+  pyfiglet: 'pyfiglet',
+  telethon: 'telethon',
+  pyrogram: 'pyrogram',
+  cryptography: 'cryptography',
+  protobuf_decoder: 'protobuf-decoder',
+  pexpect: 'pexpect',
+  pytz: 'pytz',
+  lxml: 'lxml',
+  cloudscraper: 'cloudscraper',
+  fake_useragent: 'fake-useragent',
+  msgpack: 'msgpack',
+  CryptoPlus: 'pycryptodome',
+};
+
+const AST_DETECT_IMPORTS_SCRIPT = `
+import ast, json, os, sys
+
+root = sys.argv[1]
+stdlib = getattr(sys, "stdlib_module_names", set())
+local_names = set()
+py_files = []
+
+for dirpath, dirnames, filenames in os.walk(root):
+    dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "__pycache__"]
+    for d in dirnames:
+        local_names.add(d)
+    for fn in filenames:
+        if fn.endswith(".py"):
+            local_names.add(fn[:-3])
+            py_files.append(os.path.join(dirpath, fn))
+
+imports = set()
+for fp in py_files:
+    try:
+        with open(fp, "r", encoding="utf-8", errors="ignore") as f:
+            tree = ast.parse(f.read(), filename=fp)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".")[0]
+                    if top:
+                        imports.add(top)
+            elif isinstance(node, ast.ImportFrom):
+                if node.level == 0 and node.module:
+                    top = node.module.split(".")[0]
+                    if top:
+                        imports.add(top)
+    except Exception:
+        pass
+
+third_party = sorted(m for m in imports if m not in stdlib and m not in local_names and not m.startswith("_"))
+print(json.dumps(third_party))
+`;
+
+export function mapPythonModuleToPyPI(moduleName: string): string {
+  const top = moduleName.trim().split('.')[0];
+  return PYTHON_IMPORT_TO_PYPI[top] || top;
+}
+
+export function getPackageSitePackagesDir(versionId: string): string {
+  return path.join(SITE_PACKAGES_DIR, versionId);
+}
 
 export interface PackageVersionRecord {
   id: string;
@@ -249,7 +344,7 @@ export async function processUploadedZip(
   for (const entry of entries) {
     if (entry.isDirectory) continue;
     const rawRel = entry.entryName.replace(/\\/g, '/');
-    if (rawRel.startsWith('__MACOSX/')) continue;
+    if (rawRel.startsWith('__MACOSX/') || path.posix.basename(rawRel).startsWith('._')) continue;
 
     const trimmedRel = stripPrefix && rawRel.startsWith(stripPrefix) ? rawRel.slice(stripPrefix.length) : rawRel;
     if (!trimmedRel) continue;
@@ -379,6 +474,150 @@ export async function processUploadedZip(
   return db.prepare('SELECT * FROM package_versions WHERE id = ?').get(versionId) as PackageVersionRecord;
 }
 
+async function detectThirdPartyPythonPackages(
+  pythonBin: string,
+  extractedPath: string
+): Promise<string[]> {
+  try {
+    const res = await runCommandSafe(
+      pythonBin,
+      ['-c', AST_DETECT_IMPORTS_SCRIPT, extractedPath],
+      extractedPath,
+      15000
+    );
+    if (res.code !== 0 || !res.stdout.trim()) {
+      return [];
+    }
+    const parsed = JSON.parse(res.stdout.trim()) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const mapped = parsed
+      .filter((item): item is string => typeof item === 'string' && SAFE_PIP_LINE_REGEX.test(item))
+      .map((mod) => mapPythonModuleToPyPI(mod));
+    return Array.from(new Set(mapped));
+  } catch {
+    return [];
+  }
+}
+
+export async function installPythonPackagesForVersion(
+  versionId: string,
+  extractedPath: string,
+  packages: string[],
+  requirementsFile?: string | null
+): Promise<{ venvPath: string | null; sitePackagesPath: string | null; installedSummary: string }> {
+  const runtime = await ensurePythonRuntime();
+  const targetVenv = path.join(VENVS_DIR, versionId);
+  const venvPy = path.join(targetVenv, 'bin', 'python');
+  const pipBin = path.join(targetVenv, 'bin', 'pip');
+  const sitePackagesDir = getPackageSitePackagesDir(versionId);
+
+  const uniquePackages = Array.from(
+    new Set(packages.map((p) => p.trim()).filter((p) => p && SAFE_PIP_LINE_REGEX.test(p)))
+  );
+
+  if (uniquePackages.length === 0 && !requirementsFile) {
+    return { venvPath: null, sitePackagesPath: null, installedSummary: 'No external Python packages needed.' };
+  }
+
+  // 1. Try preparing isolated venv
+  if (!fs.existsSync(pipBin)) {
+    const venvCreate = await runCommandSafe(runtime.pythonBin, ['-m', 'venv', targetVenv], extractedPath, 45000);
+    if (venvCreate.code !== 0 || !fs.existsSync(pipBin)) {
+      fs.rmSync(targetVenv, { recursive: true, force: true });
+      const bareVenv = await runCommandSafe(
+        runtime.pythonBin,
+        ['-m', 'venv', '--without-pip', targetVenv],
+        extractedPath,
+        30000
+      );
+      if (bareVenv.code === 0 && fs.existsSync(venvPy)) {
+        const getPipPath = path.join(CACHE_DIR, 'get-pip.py');
+        if (!fs.existsSync(getPipPath)) {
+          try {
+            const resp = await fetch('https://bootstrap.pypa.io/get-pip.py');
+            if (resp.ok) {
+              fs.writeFileSync(getPipPath, Buffer.from(await resp.arrayBuffer()));
+            }
+          } catch {
+            // ignore download failure
+          }
+        }
+        if (fs.existsSync(getPipPath)) {
+          await runCommandSafe(venvPy, [getPipPath, '--no-warn-script-location'], extractedPath, 90000);
+        }
+      }
+    }
+  }
+
+  const installInto = async (runnerBin: string, prefixArgs: string[], extraArgs: string[]) => {
+    let anyInstalled = false;
+    if (requirementsFile && fs.existsSync(path.join(extractedPath, requirementsFile))) {
+      const reqRes = await runCommandSafe(
+        runnerBin,
+        [...prefixArgs, 'install', '--no-input', '--disable-pip-version-check', ...extraArgs, '-r', path.join(extractedPath, requirementsFile)],
+        extractedPath,
+        150000
+      );
+      if (reqRes.code === 0) {
+        anyInstalled = true;
+      }
+    }
+    if (uniquePackages.length > 0) {
+      const batchRes = await runCommandSafe(
+        runnerBin,
+        [...prefixArgs, 'install', '--no-input', '--disable-pip-version-check', ...extraArgs, ...uniquePackages],
+        extractedPath,
+        150000
+      );
+      if (batchRes.code === 0) {
+        anyInstalled = true;
+      } else {
+        // Fallback: install individually so one unresolvable package never blocks others (e.g. aiohttp)
+        for (const pkgName of uniquePackages) {
+          const singleRes = await runCommandSafe(
+            runnerBin,
+            [...prefixArgs, 'install', '--no-input', '--disable-pip-version-check', ...extraArgs, pkgName],
+            extractedPath,
+            90000
+          );
+          if (singleRes.code === 0) anyInstalled = true;
+        }
+      }
+    }
+    return anyInstalled;
+  };
+
+  if (fs.existsSync(pipBin)) {
+    const ok = await installInto(pipBin, [], []);
+    if (ok) {
+      return {
+        venvPath: targetVenv,
+        sitePackagesPath: null,
+        installedSummary: `Installed Python dependencies in isolated venv (${uniquePackages.length || 'requirements.txt'}).`,
+      };
+    }
+  }
+
+  // 2. Fallback: install into per-package --target site-packages using portable pip (works even if venv fails)
+  if (runtime.hasPip) {
+    fs.mkdirSync(sitePackagesDir, { recursive: true });
+    const ok = await installInto(runtime.pythonBin, ['-m', 'pip'], ['--upgrade', '--target', sitePackagesDir]);
+    if (ok) {
+      return {
+        venvPath: null,
+        sitePackagesPath: sitePackagesDir,
+        installedSummary: `Installed Python dependencies into package site-packages.`,
+      };
+    }
+  }
+
+  return {
+    venvPath: null,
+    sitePackagesPath: fs.existsSync(sitePackagesDir) ? sitePackagesDir : null,
+    installedSummary: 'Using managed Python runtime.',
+  };
+}
+
 export async function testPackageCompatibility(
   versionId: string,
   adminUsername: string,
@@ -408,92 +647,38 @@ export async function testPackageCompatibility(
 
   const report: string[] = [`Entry target: ${entryPoint || 'none'}`];
   let venvPath = pkg.venv_path;
-  const deps = JSON.parse(pkg.dependencies_json) as string[];
+  const reqDeps = JSON.parse(pkg.dependencies_json) as string[];
+  const hasPythonFiles = fileTree.some((f) => f.endsWith('.py'));
+  const hasPackageJson = fileTree.some((f) => f === 'package.json');
 
-  // Best-effort dependency setup when requirements.txt is provided (never blocks upload/activation)
-  if (deps.length > 0 && pkg.requirements_file) {
+  if (hasPythonFiles) {
     const runtime = await ensurePythonRuntime();
-    const targetVenv = path.join(VENVS_DIR, pkg.id);
-    const venvPy = path.join(targetVenv, 'bin', 'python');
-    const pipBin = path.join(targetVenv, 'bin', 'pip');
+    const astPackages = await detectThirdPartyPythonPackages(runtime.pythonBin, pkg.extracted_path);
+    const mergedPackages = Array.from(new Set([...reqDeps, ...astPackages]));
 
-    if (!fs.existsSync(pipBin)) {
-      const venvCreate = await runCommandSafe(
-        runtime.pythonBin,
-        ['-m', 'venv', targetVenv],
+    if (mergedPackages.length > 0 || pkg.requirements_file) {
+      const installRes = await installPythonPackagesForVersion(
+        pkg.id,
         pkg.extracted_path,
-        30000
+        mergedPackages,
+        pkg.requirements_file
       );
-      if (venvCreate.code !== 0 || !fs.existsSync(pipBin)) {
-        fs.rmSync(targetVenv, { recursive: true, force: true });
-        const bareVenv = await runCommandSafe(
-          runtime.pythonBin,
-          ['-m', 'venv', '--without-pip', targetVenv],
-          pkg.extracted_path,
-          30000
-        );
-        if (bareVenv.code === 0 && fs.existsSync(venvPy)) {
-          const getPipPath = path.join(CACHE_DIR, 'get-pip.py');
-          if (!fs.existsSync(getPipPath)) {
-            try {
-              const resp = await fetch('https://bootstrap.pypa.io/get-pip.py');
-              if (resp.ok) {
-                fs.writeFileSync(getPipPath, Buffer.from(await resp.arrayBuffer()));
-              }
-            } catch {
-              // ignore offline pip bootstrap errors
-            }
-          }
-          if (fs.existsSync(getPipPath)) {
-            await runCommandSafe(
-              venvPy,
-              [getPipPath, '--no-warn-script-location'],
-              pkg.extracted_path,
-              90000
-            );
-          }
-        }
+      if (installRes.venvPath) {
+        venvPath = installRes.venvPath;
       }
-    }
-
-    if (fs.existsSync(pipBin)) {
-      const pipArgs = [
-        'install',
-        '--no-input',
-        '--disable-pip-version-check',
-        '-r',
-        path.join(pkg.extracted_path, pkg.requirements_file),
-      ];
-      const pipRes = await runCommandSafe(pipBin, pipArgs, pkg.extracted_path, 120000);
-      if (pipRes.code === 0) {
-        venvPath = targetVenv;
-        report.push(`Prepared isolated venv dependencies from ${pkg.requirements_file}.`);
-      } else {
-        report.push('Using managed Python runtime (optional requirements install skipped).');
-      }
-    } else if (runtime.hasPip) {
-      const pipRes = await runCommandSafe(
-        runtime.pythonBin,
-        [
-          '-m',
-          'pip',
-          'install',
-          '--no-input',
-          '--disable-pip-version-check',
-          '-r',
-          path.join(pkg.extracted_path, pkg.requirements_file),
-        ],
-        pkg.extracted_path,
-        120000
-      );
-      if (pipRes.code === 0) {
-        report.push(`Installed dependencies from ${pkg.requirements_file} in managed runtime.`);
-      } else {
-        report.push('Using managed Python runtime.');
-      }
+      report.push(installRes.installedSummary);
     } else {
-      report.push('Using managed Python runtime.');
+      report.push('Ready for direct Python terminal execution.');
     }
+  } else if (hasPackageJson && !fs.existsSync(path.join(pkg.extracted_path, 'node_modules'))) {
+    const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    const npmRes = await runCommandSafe(
+      npmBin,
+      ['install', '--omit=dev', '--no-audit', '--no-fund'],
+      pkg.extracted_path,
+      120000
+    );
+    report.push(npmRes.code === 0 ? 'Installed Node.js dependencies.' : 'Ready for Node.js execution.');
   } else {
     report.push('Ready for direct terminal execution.');
   }
@@ -610,7 +795,12 @@ export function deletePackageVersion(versionId: string, adminUsername: string): 
 
   tx();
 
-  for (const target of [pkg.storage_zip_path, pkg.extracted_path, pkg.venv_path]) {
+  for (const target of [
+    pkg.storage_zip_path,
+    pkg.extracted_path,
+    pkg.venv_path,
+    getPackageSitePackagesDir(pkg.id),
+  ]) {
     if (target && fs.existsSync(target)) {
       try {
         fs.rmSync(target, { recursive: true, force: true });

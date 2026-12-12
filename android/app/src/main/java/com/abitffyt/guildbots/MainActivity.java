@@ -57,6 +57,8 @@ public class MainActivity extends AppCompatActivity {
     private static final String PREFS_NAME = "abit_guild_prefs";
     private static final String KEY_PROMPTED_PERMS = "prompted_perms_v1";
     private static final String KEY_SERVER_URL = "custom_server_url_v1";
+    private static final String KEY_USER_SESSION_TOKEN = "persistent_user_session_v1";
+    private static final String KEY_ACTIVE_BASE_URL = "active_base_url_v1";
     private static final String MOBILE_CHROME_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
@@ -214,10 +216,27 @@ public class MainActivity extends AppCompatActivity {
         } else {
             prefs.edit().putString(KEY_SERVER_URL, url).apply();
         }
+        saveBaseOriginFromUrl(url);
+    }
+
+    private void saveBaseOriginFromUrl(String url) {
+        String baseOrigin = BuildConfig.APP_URL;
+        try {
+            Uri parsed = Uri.parse(url);
+            if (parsed.getScheme() != null && parsed.getAuthority() != null) {
+                baseOrigin = parsed.getScheme() + "://" + parsed.getAuthority();
+            }
+        } catch (Exception ignored) {
+        }
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putString(KEY_ACTIVE_BASE_URL, baseOrigin)
+                .apply();
     }
 
     private void loadTargetUrl(String url) {
         currentTargetUrl = url;
+        saveBaseOriginFromUrl(url);
         mainFrameRetryCount = 0;
         mainFrameFailedThisLoad = false;
         updateServerLabels();
@@ -702,19 +721,38 @@ public class MainActivity extends AppCompatActivity {
         String idToken = data.getQueryParameter("id_token");
         String target = data.getQueryParameter("target");
         String err = data.getQueryParameter("error");
+        String sessionToken = data.getQueryParameter("session_token");
 
-        String script = "window.__abitApkGoogleAuth && window.__abitApkGoogleAuth("
-                + JSONObject.quote(accessToken != null ? accessToken : "") + ","
+        if (sessionToken != null && !sessionToken.trim().isEmpty()) {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_USER_SESSION_TOKEN, sessionToken.trim())
+                    .apply();
+        }
+
+        String args = JSONObject.quote(accessToken != null ? accessToken : "") + ","
                 + JSONObject.quote(idToken != null ? idToken : "") + ","
                 + JSONObject.quote(target != null ? target : "user") + ","
-                + JSONObject.quote(err != null ? err : "")
-                + ");";
+                + JSONObject.quote(err != null ? err : "") + ","
+                + JSONObject.quote(sessionToken != null ? sessionToken : "");
+
+        String script = "if (window.__abitApkGoogleAuth) { window.__abitApkGoogleAuth(" + args + "); } "
+                + "else { window.__abitPendingApkAuth = [" + args + "]; }";
 
         intent.setData(null);
         if (pageFinishedLoaded && !mainFrameFailedThisLoad && mainWebView != null) {
             mainWebView.evaluateJavascript(script, null);
         } else {
             pendingApkAuthScript = script;
+        }
+    }
+
+    private boolean isPackageAvailable(String packageName) {
+        try {
+            getPackageManager().getPackageInfo(packageName, 0);
+            return true;
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -739,9 +777,18 @@ public class MainActivity extends AppCompatActivity {
             customTabsIntent.putExtras(extras);
             customTabsIntent.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", Color.parseColor("#03050C"));
             customTabsIntent.putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true);
+            if (isPackageAvailable("com.android.chrome")) {
+                customTabsIntent.setPackage("com.android.chrome");
+            } else if (isPackageAvailable("com.chrome.beta")) {
+                customTabsIntent.setPackage("com.chrome.beta");
+            }
             startActivity(customTabsIntent);
         } catch (Exception e) {
-            Toast.makeText(this, "No browser found for Google account picker.", Toast.LENGTH_SHORT).show();
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)));
+            } catch (Exception ignored) {
+                Toast.makeText(this, "No browser found for Google account picker.", Toast.LENGTH_SHORT).show();
+            }
         }
     }
 
@@ -813,6 +860,32 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void startGoogleSignIn(String target) {
             runOnUiThread(() -> openChromeCustomTabGoogleAuth(target));
+        }
+
+        @JavascriptInterface
+        public void saveSessionToken(String token) {
+            if (token == null || token.trim().isEmpty()) {
+                return;
+            }
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_USER_SESSION_TOKEN, token.trim())
+                    .apply();
+            saveBaseOriginFromUrl(currentTargetUrl);
+        }
+
+        @JavascriptInterface
+        public String getSessionToken() {
+            return getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .getString(KEY_USER_SESSION_TOKEN, "");
+        }
+
+        @JavascriptInterface
+        public void clearSessionToken() {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .remove(KEY_USER_SESSION_TOKEN)
+                    .apply();
         }
     }
 }

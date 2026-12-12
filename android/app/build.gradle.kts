@@ -16,8 +16,8 @@ android {
         applicationId = "com.abitffyt.guildbots"
         minSdk = 24
         targetSdk = 35
-        versionCode = 4
-        versionName = "2.3.0"
+        versionCode = 5
+        versionName = "2.4.0"
         buildConfigField("String", "APP_URL", "\"$appUrl\"")
         buildConfigField("String", "DEV_URL", "\"$devUrl\"")
     }

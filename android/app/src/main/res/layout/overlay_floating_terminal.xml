@@ -1,0 +1,210 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="336dp"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_floating_card"
+    android:orientation="vertical"
+    android:padding="1dp">
+
+    <!-- Top Drag & Control Bar -->
+    <LinearLayout
+        android:id="@+id/floatingHeaderBar"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:background="@drawable/bg_floating_header"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="10dp"
+        android:paddingEnd="8dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:text="⋮⋮"
+            android:textColor="#64748B"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <View
+            android:id="@+id/floatingStatusDot"
+            android:layout_width="9dp"
+            android:layout_height="9dp"
+            android:layout_marginEnd="7dp"
+            android:background="@drawable/bg_status_dot" />
+
+        <TextView
+            android:id="@+id/floatingTitleText"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="ABIT BOSS · Ready"
+            android:textColor="#F1F5F9"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/floatingToggleBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="26dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_floating_toggle_on"
+            android:gravity="center"
+            android:minWidth="42dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:text="ON"
+            android:textColor="#04120B"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/floatingMinimizeBtn"
+            android:layout_width="26dp"
+            android:layout_height="26dp"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/bg_floating_circle_btn"
+            android:gravity="center"
+            android:text="—"
+            android:textColor="#E2E8F0"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/floatingCloseBtn"
+            android:layout_width="26dp"
+            android:layout_height="26dp"
+            android:background="@drawable/bg_floating_circle_btn"
+            android:gravity="center"
+            android:text="✕"
+            android:textColor="#E2E8F0"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Stop / Key Expiration Inline Confirmation Bar -->
+    <LinearLayout
+        android:id="@+id/floatingStopConfirmBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#2A1215"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="10dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="6dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Stopping expires your current key. Continue?"
+            android:textColor="#FECACA"
+            android:textSize="10.5sp" />
+
+        <TextView
+            android:id="@+id/floatingStopCancelBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="24dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_floating_circle_btn"
+            android:gravity="center"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:text="Cancel"
+            android:textColor="#E2E8F0"
+            android:textSize="10.5sp" />
+
+        <TextView
+            android:id="@+id/floatingStopConfirmBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="24dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_cut_target"
+            android:gravity="center"
+            android:paddingStart="9dp"
+            android:paddingEnd="9dp"
+            android:text="Confirm"
+            android:textColor="#FFFFFF"
+            android:textSize="10.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Scrollable Dark Terminal Log Viewport -->
+    <ScrollView
+        android:id="@+id/floatingLogScroll"
+        android:layout_width="match_parent"
+        android:layout_height="210dp"
+        android:background="#FF05080F"
+        android:fillViewport="true"
+        android:padding="10dp"
+        android:scrollbars="vertical">
+
+        <TextView
+            android:id="@+id/floatingLogText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:lineSpacingExtra="2dp"
+            android:text="Terminal Ready - Tap ON or START."
+            android:textColor="#6EE7B7"
+            android:textSize="10.5sp" />
+    </ScrollView>
+
+    <!-- Command Prompt Bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:background="@drawable/bg_floating_header"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:fontFamily="monospace"
+            android:text="&gt;"
+            android:textColor="#94A3B8"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/floatingCmdInput"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_floating_input"
+            android:fontFamily="monospace"
+            android:hint="Enter command..."
+            android:imeOptions="actionSend"
+            android:inputType="text"
+            android:maxLines="1"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:textColor="#FFFFFF"
+            android:textColorHint="#64748B"
+            android:textSize="11.5sp" />
+
+        <TextView
+            android:id="@+id/floatingSendBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_floating_send"
+            android:gravity="center"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:text="Send"
+            android:textColor="#04120B"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+</LinearLayout>
